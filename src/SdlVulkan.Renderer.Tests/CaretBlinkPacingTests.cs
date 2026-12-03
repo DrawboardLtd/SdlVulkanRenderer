@@ -23,6 +23,96 @@ public class CaretBlinkPacingTests
     private static void FocusField(WindowUiSettings ui) => ui.Focus.Focus(new TextInputState());
 
     [Fact]
+    public void ACaretRestsDrawnOnceNoInputCameForItsTimeoutAndOwesNoMoreFrames()
+    {
+        // A field that keeps the keyboard in an idle window asked for two full frames a second for good; after RestsAfter it rests.
+        var (ui, clock) = FocusedAtBoundary();
+        var input = clock.GetTimestamp();
+        var painted = CaretBlinkPacing.Step(ui, clock, input);
+
+        clock.Advance(CaretBlinkPacing.DefaultRestsAfter - TimeSpan.FromMilliseconds(1));
+        CaretBlinkPacing.Resting(clock, input).ShouldBeFalse();
+        // The wait before the next change never runs past the moment it comes to rest.
+        CaretBlinkPacing.MillisecondsToNextChange(clock, input).ShouldBeLessThanOrEqualTo(1);
+
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        CaretBlinkPacing.Resting(clock, input).ShouldBeTrue();
+        // At most one frame draws it at rest, and it rests drawn.
+        if (CaretBlinkPacing.FrameOwed(ui, painted, clock, input))
+        {
+            painted = CaretBlinkPacing.Step(ui, clock, input);
+        }
+        painted.ShouldBe(CaretBlinkPacing.RestingPhase);
+        CaretBlink.IsVisible(ui.CaretPhase).ShouldBeTrue();
+        for (var i = 0; i < 20; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(CaretBlink.PhaseMilliseconds));
+            CaretBlinkPacing.FrameOwed(ui, painted, clock, input).ShouldBeFalse();
+        }
+
+        // Input wakes it: it blinks again (on the clock's own phase, not anchored to the input).
+        var typed = clock.GetTimestamp();
+        CaretBlinkPacing.Resting(clock, typed).ShouldBeFalse();
+        CaretBlinkPacing.FrameOwed(ui, painted, clock, typed).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void TheLoopsDecisionCapsTheWaitWhileItBlinksAndLeavesItAloneAtRestOrUnfocused()
+    {
+        // The part of the loop that takes the 16 ms wake away: a resting caret leaves the loop's wait as it was.
+        var (ui, clock) = FocusedAtBoundary();
+        var input = clock.GetTimestamp();
+        var painted = CaretBlinkPacing.Step(ui, clock, input);
+
+        // Blinking and owing nothing yet: the wait is capped at the next change, never above the loop's base.
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        CaretBlinkPacing.Decide(ui, painted, clock, input, null, 1000).ShouldBe((false, 16));
+
+        // At a phase change: a frame is owed.
+        clock.Advance(TimeSpan.FromMilliseconds(CaretBlink.PhaseMilliseconds));
+        CaretBlinkPacing.Decide(ui, painted, clock, input, null, 1000).Owed.ShouldBeTrue();
+
+        // The cap of the wait ending at the moment of rest: 5 ms before it, with the paint current, Decide waits 5 ms.
+        {
+            var (ui2, clock2) = FocusedAtBoundary();
+            var input2 = clock2.GetTimestamp();
+            clock2.Advance(CaretBlinkPacing.DefaultRestsAfter - TimeSpan.FromMilliseconds(5));
+            var painted2 = CaretBlinkPacing.Step(ui2, clock2, input2);
+            CaretBlinkPacing.Decide(ui2, painted2, clock2, input2, null, 1000).ShouldBe((false, 5));
+        }
+
+        // At rest and drawn: nothing owed, and the wait untouched.
+        clock.Advance(CaretBlinkPacing.DefaultRestsAfter);
+        painted = CaretBlinkPacing.Step(ui, clock, input);
+        CaretBlinkPacing.Decide(ui, painted, clock, input, null, 1000).ShouldBe((false, 1000));
+
+        // No field with the keyboard: nothing at all.
+        CaretBlinkPacing.Decide(new WindowUiSettings(), painted, clock, input, null, 1000).ShouldBe((false, 1000));
+    }
+
+    [Fact]
+    public void AnInfiniteRestTimeKeepsTheCaretBlinkingAsBefore()
+    {
+        var (ui, clock) = FocusedAtBoundary();
+        var input = clock.GetTimestamp();
+        var painted = CaretBlinkPacing.Step(ui, clock, input, System.Threading.Timeout.InfiniteTimeSpan);
+        clock.Advance(CaretBlinkPacing.DefaultRestsAfter * 10 + TimeSpan.FromMilliseconds(CaretBlink.PhaseMilliseconds));
+
+        CaretBlinkPacing.Resting(clock, input, System.Threading.Timeout.InfiniteTimeSpan).ShouldBeFalse();
+        CaretBlinkPacing.FrameOwed(ui, painted, clock, input, System.Threading.Timeout.InfiniteTimeSpan).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void WithNoInputKnownACaretNeverRests()
+    {
+        var (ui, clock) = FocusedAtBoundary();
+        var painted = CaretBlinkPacing.Step(ui, clock);
+        clock.Advance(CaretBlinkPacing.DefaultRestsAfter + TimeSpan.FromMilliseconds(CaretBlink.PhaseMilliseconds));
+        CaretBlinkPacing.Resting(clock, 0).ShouldBeFalse();
+        CaretBlinkPacing.FrameOwed(ui, painted, clock).ShouldBeTrue();
+    }
+
+    [Fact]
     public void FocusedFieldOwesAFrameAtEachBoundaryAndNotBetween()
     {
         var (ui, clock) = FocusedAtBoundary();
@@ -77,5 +167,29 @@ public class CaretBlinkPacingTests
             CaretBlinkPacing.FrameOwed(null, CaretBlinkPacing.NeverPainted, clock).ShouldBeFalse();
             clock.Advance(TimeSpan.FromMilliseconds(CaretBlink.PhaseMilliseconds));
         }
+    }
+
+    /// <summary>A clock whose timestamp moves on every read, to hold that a decision reads it once.</summary>
+    private sealed class TickingClock(long start, long stepTicks) : TimeProvider
+    {
+        private long _now = start;
+        public int Reads;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() { Reads++; var t = _now; _now += stepTicks; return t; }
+    }
+
+    [Fact]
+    public void DecideReadsTheClockOnceSoTheMomentOfRestCannotStraddleItsParts()
+    {
+        var ui = new WindowUiSettings();
+        FocusField(ui);
+        const long start = 1_000_000;
+        var clock = new TickingClock(start, 1);
+        // 1 ms short of rest at the first reading, the paint current: one reading says "not owed, wait 1 ms". A decision that
+        // read again would see the rest on a later reading, and answer (false, 1000): no cap, no frame to draw the caret on.
+        var input = start - 4999;
+        var painted = CaretBlink.PhaseAt(start, clock.TimestampFrequency);
+        CaretBlinkPacing.Decide(ui, painted, clock, input, null, 1000).ShouldBe((false, 1));
+        clock.Reads.ShouldBe(1);
     }
 }

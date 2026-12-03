@@ -13,6 +13,24 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 11.108
+
+**Memory counters, fewest swapchain images and Trim** (upstream 7.122). `VkRenderer.MemoryStats` reports atlas pages and
+bytes, the Slug store, the vertex ring and the swapchain image count; `VulkanContext.PreferFewestSwapchainImages` asks for
+the surface's minimum image count instead of one more. `VkRenderer.Trim()` releases the atlas pages, the Slug store, the
+vertex ring and the swapchain between frames, and the next frame begin rebuilds them, drawing the same pixels.
+`SdlEventLoop.TrimWhenHidden` (off by default, desktop only) trims a view when its window is hidden or minimised and
+rebuilds it when the window is shown again.
+
+**The caret rests** (upstream 7.123). A focused field's caret stops blinking and rests, drawn, once
+`SdlEventLoop.CaretRestsAfter` (5 s by default) has passed since the last event; resting, it owes no frames and no longer
+caps the loop's wait at 16 ms. A window that kept a field focused drew two frames a second for as long as it was open.
+`Timeout.InfiniteTimeSpan` keeps the old behaviour.
+
+**The inspector watches no directory** (upstream 7.124 and 7.125). Its content root is the install directory and config
+reload is off, through an in-memory source of its own that survives the builder's rebuild. Started by an MCP client in a
+source tree, it had been woken by every file a build or git renamed under it.
+
 ## 11.107
 
 **Incremental present** (upstream 7.121, merged as #216 under the title 7.119). Where the device offers
