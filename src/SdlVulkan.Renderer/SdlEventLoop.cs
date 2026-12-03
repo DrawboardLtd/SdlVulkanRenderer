@@ -104,6 +104,16 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
     /// <inheritdoc cref="SdlWindowView.Ui"/>
     public WindowUiSettings? Ui { get => Primary.Ui; set => Primary.Ui = value; }
 
+    /// <summary>
+    /// Opt-in, off by default, desktop only: when a window is hidden or minimized the loop calls
+    /// <see cref="VkRenderer.Trim"/> for its view (atlas pages, Slug store, vertex ring, swapchain released) and draws
+    /// nothing for it; Shown / Restored re-arms a redraw and the next frame begin rebuilds what was released. An Exposed,
+    /// a resize or focus gained while the window's flags say it is on screen ends the trim too, so a show event that went
+    /// missing never leaves the view dark. The window event itself is the trigger: no timer, no polling. Android keeps
+    /// its own surface-loss path.
+    /// </summary>
+    public bool TrimWhenHidden { get; set; }
+
     /// <summary>Multi-window constructor. Add windows with <see cref="AddWindow"/>.</summary>
     public SdlEventLoop() { }
 
@@ -274,6 +284,17 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
     // main, and what the idle pacing's settle time is measured from. 0 for never.
     private long _lastSystemEventTimestamp;
 
+    // When the loop last dispatched an event of the system's, on TimeProvider's clock: the caret rests CaretRestsAfter
+    // later. Its blink stays on the clock's own epoch (CaretBlink.PhaseAt), not anchored to this: a wake may land in a hidden phase. Set when the loop starts too, so a field focused from the start comes to rest.
+    private long _lastCaretInput;
+
+    /// <summary>
+    /// How long after the last event of the system's (input, a window event) a focused field's caret stops blinking and rests,
+    /// drawn, owing no more frames: 5 s by default, Windows' default caret timeout. <see cref="Timeout.InfiniteTimeSpan"/> keeps
+    /// it blinking for as long as the field has the keyboard, as before 7.123.
+    /// </summary>
+    public TimeSpan CaretRestsAfter { get; set; } = CaretBlinkPacing.DefaultRestsAfter;
+
     /// <summary>
     /// Wakes the loop from any thread and has it ask its windows' <see cref="SdlWindowView.CheckNeedsRedraw"/>: something
     /// changed outside the loop (a background task finished, a reading arrived). For a host that stated an
@@ -387,6 +408,7 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
     public void Run(CancellationToken ct = default)
     {
         _running = true;
+        _lastCaretInput = TimeProvider.GetTimestamp();
         if (Volatile.Read(ref s_wakeEventType) == 0)
             Volatile.Write(ref s_wakeEventType, RegisterEvents(1));
 
@@ -420,12 +442,12 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
             {
                 // The caret: only a window whose field has the keyboard asks for anything. The wait is capped at the loop's
                 // base 16 ms, so the loop wakes at that rate while a field is focused; a frame is drawn only at a phase change.
-                if (!v.IsGpuWedged && v.Ui is { } caretUi && !v.Window.IsMinimizedOrHidden && CaretBlinkPacing.HasFocusedField(caretUi))
+                // A caret at rest (no input for CaretRestsAfter) owes nothing more and wakes nothing (CaretBlinkPacing.Decide).
+                if (!v.IsGpuWedged && v.Ui is { } caretUi && !v.Window.IsMinimizedOrHidden)
                 {
-                    if (CaretBlinkPacing.FrameOwed(caretUi, v.PaintedCaretPhase, TimeProvider))
+                    (var caretOwed, waitMs) = CaretBlinkPacing.Decide(caretUi, v.PaintedCaretPhase, TimeProvider, _lastCaretInput, CaretRestsAfter, waitMs);
+                    if (caretOwed)
                         v.ArmForCheck();
-                    else
-                        waitMs = Math.Clamp(Math.Min(waitMs, CaretBlinkPacing.MillisecondsToNextChange(TimeProvider)), 1, 16);
                 }
                 if (v.IsGpuWedged || !v.NeedsRedraw || nowTick < v.NextRenderAttemptTick || v.Window.IsMinimizedOrHidden) continue;
                 PaceForCost(v);
@@ -504,7 +526,7 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
                 var processorAtStart = Environment.CpuUsage.TotalTime;
                 v.NeedsRedraw = false;
                 // Committed to a frame: let the app configure it before the pass opens.
-                var caretPhase = v.Ui is { } ui ? CaretBlinkPacing.Step(ui, TimeProvider) : CaretBlinkPacing.NeverPainted;
+                var caretPhase = v.Ui is { } ui ? CaretBlinkPacing.Step(ui, TimeProvider, _lastCaretInput, CaretRestsAfter) : CaretBlinkPacing.NeverPainted;
                 v.OnBeforeFrame?.Invoke();
                 if (RenderView(v))
                 {
@@ -614,6 +636,10 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
         // except polling a pending recovery task: its fault/deadline handling must not stall just
         // because the app was backgrounded (or is awaiting a rebuild) mid-recovery.
         if (v.Paused && v.GpuRecoveryTask is null)
+            return false;
+
+        // Trimmed by TrimWhenHidden: hidden, nothing to present to. Shown / Restored clears this and re-arms.
+        if (v.TrimmedByLoop && v.GpuRecoveryTask is null)
             return false;
 
         // A sacrificial recovery task owns this window's renderer while in flight (see the
@@ -1024,7 +1050,11 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
         // An event of the system's rather than one an app registered: input, in the main. The idle pacing settles
         // from the last of these.
         if (evt.Type < (uint)EventType.User)
+        {
             _lastSystemEventTimestamp = Stopwatch.GetTimestamp();
+            // On the clock the caret reads, which a test may fake: a resting caret blinks again (on the clock's own phase, not anchored here) and rests CaretRestsAfter later.
+            _lastCaretInput = TimeProvider.GetTimestamp();
+        }
 
         if (FrameLog)
             TraceInput(ref evt);
@@ -1053,6 +1083,19 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
                     // a resize against it would throw out of Dispatch, which runs uncaught.
                     if (vr.IsGpuWedged)
                         break;
+                    // Trimmed while hidden: no swapchain to resize. The rebuild on show reads the surface's
+                    // current extent through the usual out-of-date path.
+                    // A resize the window's flags say is on screen also ends the trim (a Shown / Restored that went
+                    // missing must not leave the view dark): the next frame begin rebuilds it, and the out-of-date
+                    // path takes the new size.
+                    if (vr.TrimmedByLoop)
+                    {
+                        if (LoopTrimDecision.Decide(LoopTrimDecision.Kind.VisibleSign, false, TrimWhenHidden,
+                                true, !vr.Window.IsMinimizedOrHidden) == LoopTrimAction.Resume)
+                            vr.TrimmedByLoop = false;
+                        vr.NeedsRedraw = true;
+                        break;
+                    }
                     // Backgrounded or awaiting a surface rebuild (Android): the current surface is
                     // dead, so resizing the swapchain against it would throw SURFACE_LOST — and
                     // Dispatch runs uncaught. SDL can deliver Restored + Resized in one poll batch
@@ -1102,6 +1145,15 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
                     ve.NeedsSurfaceRebuild = true;
 #endif
                     ve.NeedsRedraw = true;
+#if !ANDROID
+                    // An Exposed is a sign, not a show: it ends a trim only when the flags say the window is on screen.
+                    var trimKind = evt.Type == (uint)EventType.WindowShown ? LoopTrimDecision.Kind.Shown
+                        : evt.Type == (uint)EventType.WindowRestored ? LoopTrimDecision.Kind.Restored
+                        : LoopTrimDecision.Kind.VisibleSign;
+                    if (LoopTrimDecision.Decide(trimKind, false, TrimWhenHidden, ve.TrimmedByLoop,
+                            !ve.Window.IsMinimizedOrHidden) == LoopTrimAction.Resume)
+                        ve.TrimmedByLoop = false; // the next frame begin rebuilds what Trim released
+#endif
                     // Restoring a minimized window, SDL rebuilt its style, maximize box included: put back a
                     // SetMaximizable(false). Shown, too, as a show can rebuild it (a window shown into fullscreen).
                     if (evt.Type != (uint)EventType.WindowExposed)
@@ -1114,6 +1166,34 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
                 if (TryView(evt.Window.WindowID, out var vlf))
                     vlf.Window.ApplyMaximizable();
                 break;
+
+#if !ANDROID
+            case EventType.WindowFocusGained:
+                // Focus can come only to a window on screen: a sign that ends a trim whose show event went missing.
+                if (TryView(evt.Window.WindowID, out var vfg)
+                    && LoopTrimDecision.Decide(LoopTrimDecision.Kind.VisibleSign, false, TrimWhenHidden,
+                        vfg.TrimmedByLoop, !vfg.Window.IsMinimizedOrHidden) == LoopTrimAction.Resume)
+                {
+                    vfg.TrimmedByLoop = false;
+                    vfg.NeedsRedraw = true;
+                }
+                break;
+
+            case EventType.WindowHidden:
+            case EventType.WindowMinimized:
+                if (TryView(evt.Window.WindowID, out var vtr)
+                    && LoopTrimDecision.Decide(evt.Type == (uint)EventType.WindowHidden
+                        ? LoopTrimDecision.Kind.Hidden : LoopTrimDecision.Kind.Minimized,
+                        false, TrimWhenHidden, vtr.TrimmedByLoop) == LoopTrimAction.Trim
+                    && !vtr.IsGpuWedged && vtr.GpuRecoveryTask is null)
+                {
+                    // Trim returns false (releasing nothing) when its bounded drain times out: stay live then.
+                    // Dispatch runs between frames, so it is never inside one.
+                    if (vtr.Renderer.Trim())
+                        vtr.TrimmedByLoop = true;
+                }
+                break;
+#endif
 
 #if ANDROID
             case EventType.WindowHidden:
