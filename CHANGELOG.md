@@ -13,6 +13,18 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 11.109
+
+**Small text keeps its ink** (upstream 7.126). Below 4 px/em the MTSDF shaders give each pixel the glyph's ink averaged
+over it instead of two point samples of the field: a grid of reads over the part of the pixel's footprint inside the
+glyph's cell, times the share of the pixel that part covers, blended with the two-sample coverage between 4 and 3 px/em.
+A box-filtered glyph's quad is widened by a pixel (times |cos| + |sin| when turned) so a glyph smaller than a pixel still
+reaches the pixels it overlaps. Two samples had stopped measuring a glyph that small: its ink depended on where it landed
+(0.45 to 1.5 times its area at 3 px/em), and below 1.5 px/em glyphs went missing, so a page of small text viewed whole
+drew blank where pdfium draws grey. `TinyGlyphInkTests` holds the ink to the glyph's area from 0.5 to 9 px/em. The cost
+is in that range only: persistent MTSDF on `tools/SlugProbe`'s page (GTX 1070, 4x MSAA) 3.27 to 7.9 ms at 1 px/em,
+0.39 to 1.47 ms at 3 px/em, unchanged at 6 px/em.
+
 ## 11.108
 
 **Memory counters, fewest swapchain images and Trim** (upstream 7.122). `VkRenderer.MemoryStats` reports atlas pages and
