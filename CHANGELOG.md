@@ -13,6 +13,11 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 11.110
+
+**SharpAstro.AppShell 1.8.** The AppShell pin moved from 1.5.* to 1.8.*, as upstream did (SharpAstro/SdlVulkan.Renderer#226, 7.128). 1.8 adds `ICredentialStore`, `WindowsCredentialStore` and
+`FileCredentialStore` (AppShell #12), which the Drawboard PDF Viewer pins 1.8.* for (its assistant key, #561); the viewer and this fork agree on one AppShell line again (#564). `IActivatableWindow` is unchanged.
+
 ## 11.109
 
 **Small text keeps its ink** (upstream 7.126). Below 4 px/em the MTSDF shaders give each pixel the glyph's ink averaged
