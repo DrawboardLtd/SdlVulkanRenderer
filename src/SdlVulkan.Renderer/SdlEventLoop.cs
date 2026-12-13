@@ -268,6 +268,10 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
     public bool RedrawPendingForPointerMoveAlone => Primary.RedrawPendingForPointerMoveAlone;
     /// <inheritdoc cref="SdlWindowView.RedrawPendingForCheckAndPointerMovesAlone"/>
     public bool RedrawPendingForCheckAndPointerMovesAlone => Primary.RedrawPendingForCheckAndPointerMovesAlone;
+    /// <inheritdoc cref="SdlWindowView.RedrawPendingForCaret"/>
+    public bool RedrawPendingForCaret => Primary.RedrawPendingForCaret;
+    /// <inheritdoc cref="SdlWindowView.RedrawPendingForCheckPointerMovesAndCaretAlone"/>
+    public bool RedrawPendingForCheckPointerMovesAndCaretAlone => Primary.RedrawPendingForCheckPointerMovesAndCaretAlone;
     /// <inheritdoc cref="SdlWindowView.IdleCheckInterval"/>
     public TimeSpan IdleCheckInterval
     {
@@ -447,7 +451,11 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
                 {
                     (var caretOwed, waitMs) = CaretBlinkPacing.Decide(caretUi, v.PaintedCaretPhase, TimeProvider, _lastCaretInput, CaretRestsAfter, waitMs);
                     if (caretOwed)
-                        v.ArmForCheck();
+                    {
+                        // A cause of its own, not ArmForCheck: a host that narrows its frames must be able to tell a caret
+                        // frame from one its own check asked for (issue 228).
+                        v.ArmForCaret();
+                    }
                 }
                 if (v.IsGpuWedged || !v.NeedsRedraw || nowTick < v.NextRenderAttemptTick || v.Window.IsMinimizedOrHidden) continue;
                 PaceForCost(v);
@@ -518,6 +526,12 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
                 // now, in the pass that draws it. Its answer can only arm the frame already committed to; what it is asked
                 // for is its side effects, the host's view of the world brought up to date for this frame. A check that
                 // stops the loop (a shutdown drain) stops it before the frame.
+                // The caret is read once, here, and that phase is the one the frame paints. Decide read the clock at the top of
+                // the pass, and the wait since (frame pacing, the loop's sleep) can cross a phase change or the caret's coming
+                // to rest: a frame armed for something else would then paint a new phase while RedrawPendingForCaret is false,
+                // and a host that narrows its frame would leave the caret's pixels in the phase before. So a phase owed now arms
+                // the caret's frame, and the check is asked again if this pass already asked it, so it sees the flag.
+                var caretPhase = v.SettleCaretAtCommit(TimeProvider, _lastCaretInput, CaretRestsAfter);
                 if (!v.CheckedThisPass)
                 {
                     AskRedrawCheck(v, frameStart);
@@ -525,14 +539,23 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
                 }
                 var processorAtStart = Environment.CpuUsage.TotalTime;
                 v.NeedsRedraw = false;
-                // Committed to a frame: let the app configure it before the pass opens.
-                var caretPhase = v.Ui is { } ui ? CaretBlinkPacing.Step(ui, TimeProvider, _lastCaretInput, CaretRestsAfter) : CaretBlinkPacing.NeverPainted;
+                // Committed to a frame: let the app configure it before the pass opens. Exactly the phase read above.
+                // Ui is read once, after the host's check ran: the check may have replaced or cleared it.
+                var frameUi = v.Ui;
+                if (frameUi is not null) CaretBlinkPacing.Apply(frameUi, caretPhase);
+                // The motion clock, once per committed frame; an app's OnBeforeFrame may still override it.
+                if (frameUi is not null) MotionPacing.Step(frameUi, TimeProvider);
                 v.OnBeforeFrame?.Invoke();
-                if (RenderView(v))
+                var drawn = RenderView(v);
+                // Owed only after a frame that painted motion (IsMoving is raised while painting and read here); a
+                // failed frame keeps the redraw RenderView armed, and a paused or trimmed window owes none, so it cannot
+                // spin. NextFrameDueTimestamp paces it at the display interval.
+                v.NeedsRedraw = MotionPacing.NeedsRedrawAfter(drawn, v.NeedsRedraw, frameUi);
+                if (drawn)
                 {
                     renderedAny = true;
                     // Painted only once the frame was drawn: a failed or dropped frame leaves the phase owed, so the caret frame is retried.
-                    if (v.Ui is not null) v.PaintedCaretPhase = caretPhase;
+                    if (frameUi is not null) v.PaintedCaretPhase = caretPhase;
                     // Paced from the frame's START, so the rate is the display's and not the display's
                     // less the time a frame takes; 95 percent of the interval, so a frame that is due
                     // on the vblank is not pushed to the next one by a tick of scheduling jitter.

@@ -135,4 +135,131 @@ public class RedrawPendingTests
         view.RedrawPendingForPointerMoveAlone.ShouldBeFalse();
         view.RedrawPending.ShouldBeFalse();
     }
+
+    private static SdlWindowView CaretFrame()
+    {
+        var view = NewView();
+        view.NeedsRedraw = false;
+        view.ArmForCaret();
+        return view;
+    }
+
+    private static void ShouldBeACaretFrame(SdlWindowView view)
+    {
+        view.RedrawPendingForCaret.ShouldBeTrue();
+        view.RedrawPendingForCheckPointerMovesAndCaretAlone.ShouldBeTrue();
+        view.RedrawPendingForCheckAndPointerMovesAlone.ShouldBeFalse();
+        view.RedrawPendingForPointerMoveAlone.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void ACaretFrameIsACauseOfItsOwn() => ShouldBeACaretFrame(CaretFrame());
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACheckOrAMoveBesideACaretFrameChangesNothing(bool caretFirst)
+    {
+        var view = NewView();
+        view.NeedsRedraw = false;
+
+        if (caretFirst)
+        {
+            view.ArmForCaret();
+            view.ArmForCheck();
+            view.ArmForPointerMove();
+        }
+        else
+        {
+            view.ArmForPointerMove();
+            view.ArmForCheck();
+            view.ArmForCaret();
+        }
+
+        ShouldBeACaretFrame(view);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARequestBesideACaretFrameMakesItMoreThanTheChecksAndTheCaret(bool caretFirst)
+    {
+        var view = NewView();
+        view.NeedsRedraw = false;
+
+        if (caretFirst)
+        {
+            view.ArmForCaret();
+            view.RequestRedraw();
+        }
+        else
+        {
+            view.RequestRedraw();
+            view.ArmForCaret();
+        }
+
+        view.RedrawPendingForCheckPointerMovesAndCaretAlone.ShouldBeFalse();
+        view.RedrawPendingForCheckAndPointerMovesAlone.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void ADrawnFrameForgetsTheCaret()
+    {
+        var view = CaretFrame();
+
+        view.NeedsRedraw = false;
+        view.RedrawPendingForCaret.ShouldBeFalse();
+        view.RedrawPending.ShouldBeFalse();
+
+        view.ArmForCheck();
+        view.RedrawPendingForCaret.ShouldBeFalse();
+        view.RedrawPendingForCheckAndPointerMovesAlone.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void ANewWindowsFirstFrameIsNotACaretFrame() => NewView().RedrawPendingForCaret.ShouldBeFalse();
+
+    [Fact]
+    public void AFrameArmedForAnotherCauseGetsTheCaretCauseWhenThePhaseMovedBeforeCommit()
+    {
+        var ui = new DIR.Lib.WindowUiSettings();
+        ui.Focus.Focus(new DIR.Lib.TextInputState());
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var view = NewView();
+        view.Ui = ui;
+        view.PaintedCaretPhase = CaretBlinkPacing.PhaseAt(clock);
+        view.NeedsRedraw = false;
+        view.ArmForCheck();
+        view.CheckedThisPass = true;
+        view.RedrawPendingForCaret.ShouldBeFalse();
+
+        clock.Advance(System.TimeSpan.FromMilliseconds(DIR.Lib.CaretBlink.PhaseMilliseconds));
+        var phase = view.SettleCaretAtCommit(clock, 0, null);
+
+        phase.ShouldBe(CaretBlinkPacing.PhaseAt(clock));
+        view.RedrawPendingForCaret.ShouldBeTrue();
+        view.CheckedThisPass.ShouldBeFalse("the host's check is asked again so it sees the caret");
+    }
+
+    [Fact]
+    public void AnUnchangedPhaseOrNoFieldLeavesTheFrameAndTheCheckAlone()
+    {
+        var ui = new DIR.Lib.WindowUiSettings();
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var view = NewView();
+        view.NeedsRedraw = false;
+        view.ArmForCheck();
+        view.CheckedThisPass = true;
+
+        view.SettleCaretAtCommit(clock, 0, null).ShouldBe(CaretBlinkPacing.NeverPainted, "no Ui");
+        view.Ui = ui;
+        view.SettleCaretAtCommit(clock, 0, null);
+        view.RedrawPendingForCaret.ShouldBeFalse("no field has the keyboard");
+
+        ui.Focus.Focus(new DIR.Lib.TextInputState());
+        view.PaintedCaretPhase = CaretBlinkPacing.PhaseAt(clock);
+        view.SettleCaretAtCommit(clock, 0, null);
+        view.RedrawPendingForCaret.ShouldBeFalse();
+        view.CheckedThisPass.ShouldBeTrue();
+    }
 }
