@@ -13,6 +13,25 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 11.111
+
+**The loop runs DIR.Lib's motion clock, and the caret's frame is a cause of its own** (upstream 7.127 to 7.129). The DIR.Lib
+submodule moves from 11.103 to 11.140 (the first line with `MotionClock` is 11.130), and the `DIR.Lib` package pin with
+it. 11.140 (DIR.Lib #408) makes an open popover's backdrop end the router's tooltip and hover lookups, so a run covered
+by an open list stays silent.
+- 7.127: `SdlEventLoop` sets each window's `WindowUiSettings.MotionMilliseconds` once per committed frame from its
+  `TimeProvider`, beside the caret phase, and owes another frame after one whose UI reported `IsMoving`, paced at the
+  window's frame interval (`MotionPacing.NeedsRedrawAfter`); a window at rest owes none. Switch and BusyButton animate with
+  no host wiring. A surface that paints without widgets must call `NoteFrameBegin` each paint pass, or `IsMoving` stays up
+  and the window owes a frame every interval.
+- 7.128 is the AppShell 1.8 pin this fork already took as 11.110.
+- 7.129 (#228): `SdlWindowView.RedrawPendingForCaret` and `RedrawPendingForCheckPointerMovesAndCaretAlone`, forwarded by
+  `SdlEventLoop`; `RedrawPendingForCheckAndPointerMovesAlone` and `RedrawPendingForPointerMoveAlone` are now false for a frame
+  the caret is behind. The loop reads the caret once when it commits to a frame (`CaretBlinkPacing.AtCommit`), so the phase a
+  frame paints is the one its check was told about.
+- #230: `SdfAtlasValidationTests` traces the eviction flood's phase 2, and `.github/workflows/sdf-flood-repeat.yml` (dispatch
+  only, with the fork's recursive submodule checkout) runs the test project N times to measure it.
+
 ## 11.110
 
 **SharpAstro.AppShell 1.8.** The AppShell pin moved from 1.5.* to 1.8.*, as upstream did (SharpAstro/SdlVulkan.Renderer#226, 7.128). 1.8 adds `ICredentialStore`, `WindowsCredentialStore` and
