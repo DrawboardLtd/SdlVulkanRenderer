@@ -13,6 +13,29 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 11.113
+
+**Tell the host which pointer pressed** (upstream 8.2, #238). New public enum `PointerSource` (`Mouse`, `Touch`, `Pen`) and
+`SdlWindowView.CurrentPointerSource` (also on `SdlEventLoop`): read it inside `OnMouseDown`, `OnMouseMove`, `OnMouseUp` and
+`OnPointerInput`. The releases and moves `PointerHold` makes itself belong to the source whose button they end (a takeover's
+old owner), and the move and press after a takeover to the new source; a wheel tick reads the source of its mouse id. It is null
+outside a dispatch (also after a handler threw) and during `PointerLeft` and the pinch callbacks.
+
+`SdlWindowView.PenSeen` and `OnPenSeen` (also on `SdlEventLoop`) tell a host once, before the first pen press is dispatched,
+that a pen exists: from the pen coming into range, a pen motion or a pen press, never from a mouse or touch. A pen belongs to
+the machine, so every open window is told, and a window opened later starts with `PenSeen` true and gets no callback.
+
+The debug inspector can press as a finger or a pen (#238): `click`, `clickLabel`, `drag`, `move` and `pressHold` take an optional
+`source` (`mouse`, `touch` or `finger`, `pen`, any case; absent or blank is mouse, anything else is refused with the accepted values
+and nothing is dispatched), which the host reads as `CurrentPointerSource` on every press, move and release, a `pressHold` release
+included. A pen source also sets `PenSeen` and fires `OnPenSeen` once, before the press, as a real pen does. The inspector stays
+outside `PointerHold` and raises no finger, so `ActiveFingerCount` stays 0 for touch. `InspectorClient` gains overloads of
+`ClickAsync`, `DragAsync` and `MoveAsync` with a required `source` (the existing methods keep their signatures and send none), and
+the MCP tools `click`, `click_label`, `drag`, `move` and `press_hold` an optional `source`; an app built before 11.113 ignores it.
+
+Purely additive: no callback, public signature or DIR.Lib record changed, and a host that sets neither sees the same events and
+redraws as before.
+
 ## 11.112
 
 **A press belongs to the pointer that made it** (upstream 8.1, #236). SDL reports the mouse, a pen and a touchscreen as separate mouse ids that

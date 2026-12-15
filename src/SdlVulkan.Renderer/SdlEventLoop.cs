@@ -133,7 +133,7 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
     {
         var view = new SdlWindowView(window, renderer);
         _views[window.WindowId] = view;
-        _viewList.Add(view);
+        AddToViewList(_viewList, view);
         // The facts as they are now, so the first frame's composite is current. Read once here and then only when SDL
         // says they changed (RefreshHdrDisplay): an SDR app's frame loop does no HDR work.
         RefreshHdrDisplay(view);
@@ -328,6 +328,19 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
 
     /// <summary>Active touch fingers on the primary window.</summary>
     public int ActiveFingerCount => Primary.ActiveFingerCount;
+
+    /// <summary>The pointer of the event being dispatched on the primary window, see <see cref="SdlWindowView.CurrentPointerSource"/>.</summary>
+    public PointerSource? CurrentPointerSource => Primary.CurrentPointerSource;
+
+    /// <summary>Whether a pen has been seen, see <see cref="SdlWindowView.PenSeen"/>.</summary>
+    public bool PenSeen => Primary.PenSeen;
+
+    /// <summary>Called once when a pen is first seen, see <see cref="SdlWindowView.OnPenSeen"/>. Set on the primary window.</summary>
+    public Action? OnPenSeen
+    {
+        get => Primary.OnPenSeen;
+        set => Primary.OnPenSeen = value;
+    }
 
     /// <summary>Requests a redraw on the next iteration for all windows.</summary>
     public void RequestRedraw()
@@ -1024,7 +1037,7 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
     // come through here.
     private static float PointerScale(SdlWindowView view) => view.Window.PixelDensity;
 
-    private static InputTrace.Source PointerSource(uint which)
+    private static InputTrace.Source SourceOf(uint which)
         => InputTrace.MouseSource(which, TouchMouseID, unchecked((uint)PenMouseID));
 
     // What a hold dropped goes into SDLVK_FRAME_LOG's input line, so a person with a pen can see that the stray mouse
@@ -1037,6 +1050,45 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
         TryView(windowId, out var named);
         return ChooseReleaseView(named, _viewList, v => v.HoldsFor(source));
     }
+
+    /// <summary>
+    /// A pen belongs to the machine, not to a window (SDL's event names window 0 when none has pen focus): tell every view.
+    /// Pure, so a test reaches it with made-up views.
+    /// </summary>
+    internal static void NotePenSeenOn(List<SdlWindowView> views)
+    {
+        // A handler may open or close a window, which changes the list: tell a snapshot, taken only when some view
+        // has not seen the pen yet (pen motion allocates nothing). A view a handler removed is not told; one it added is not either.
+        if (!views.Exists(static v => !v.PenSeen))
+        {
+            return;
+        }
+
+        foreach (var v in views.ToArray())
+        {
+            if (views.Contains(v))
+            {
+                v.NotePenSeen();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Adds a view to the loop's list. A pen belongs to the machine: a window opened after one was seen knows it, with no
+    /// callback (<see cref="SdlWindowView.OnPenSeen"/>). Pure, so a test reaches it with made-up views.
+    /// </summary>
+    internal static void AddToViewList(List<SdlWindowView> views, SdlWindowView view)
+    {
+        if (views.Exists(static v => v.PenSeen))
+        {
+            view.MarkPenSeenQuietly();
+        }
+
+        views.Add(view);
+    }
+
+    /// <summary>Tells every open view a pen exists (the inspector's pen source does, as a real pen does).</summary>
+    internal void NotePenSeen() => NotePenSeenOn(_viewList);
 
     /// <summary>
     /// The view a release goes to: the named one when it holds, else the first that holds, else the named one. Pure, so a test
@@ -1234,6 +1286,11 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
                 }
                 break;
 
+            case EventType.PenProximityIn:
+                // Not inside any #if: a pen is seen on every platform. WindowID is 0 when no window has pen focus.
+                NotePenSeenOn(_viewList);
+                break;
+
             case EventType.PenProximityOut:
                 // A pen leaving range sends no release when it was mid-stroke on some drivers: end its stroke (#236).
                 if (ViewForRelease(evt.PProximity.WindowID, InputTrace.Source.PenMouse) is { } vpp)
@@ -1340,7 +1397,12 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
                 if (TryView(evt.Button.WindowID, out var vmd))
                 {
                     var dScale = PointerScale(vmd);
-                    vmd.PointerDown(PointerSource(evt.Button.Which), evt.Button.Button, evt.Button.X * dScale, evt.Button.Y * dScale,
+                    var dSource = SourceOf(evt.Button.Which);
+                    if (dSource == InputTrace.Source.PenMouse)
+                    {
+                        NotePenSeenOn(_viewList);
+                    }
+                    vmd.PointerDown(dSource, evt.Button.Button, evt.Button.X * dScale, evt.Button.Y * dScale,
                         evt.Button.Clicks, GetModState().ToInputModifier);
                     CountHeldBack(vmd);
                 }
@@ -1350,7 +1412,7 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
             {
                 // SDL's button-up event DOES carry the release coordinates, only the legacy Action<byte> signature drops them.
                 // SDL stamps the window under the pointer (or 0) on it, so the view that holds this source takes it (#236).
-                var uSource = PointerSource(evt.Button.Which);
+                var uSource = SourceOf(evt.Button.Which);
                 if (ViewForRelease(evt.Button.WindowID, uSource) is { } vmu)
                 {
                     var uScale = PointerScale(vmu);
@@ -1380,7 +1442,12 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
                 if (TryView(evt.Motion.WindowID, out var vmm))
                 {
                     var mScale = PointerScale(vmm);
-                    vmm.PointerMotion(PointerSource(evt.Motion.Which), evt.Motion.X * mScale, evt.Motion.Y * mScale,
+                    var mSource = SourceOf(evt.Motion.Which);
+                    if (mSource == InputTrace.Source.PenMouse)
+                    {
+                        NotePenSeenOn(_viewList);
+                    }
+                    vmm.PointerMotion(mSource, evt.Motion.X * mScale, evt.Motion.Y * mScale,
                         (uint)evt.Motion.State, GetModState().ToInputModifier);
                     CountHeldBack(vmm);
                 }
@@ -1389,7 +1456,8 @@ public sealed class SdlEventLoop : IShutdownDrainLoop
             case EventType.MouseWheel:
                 if (TryView(evt.Wheel.WindowID, out var vw))
                 {
-                    vw.DispatchPointerWheel(evt.Wheel.Y, vw.MouseX, vw.MouseY, GetModState().ToInputModifier);
+                    vw.DispatchPointerWheel(evt.Wheel.Y, vw.MouseX, vw.MouseY, GetModState().ToInputModifier,
+                        PointerSourceMap.Of(SourceOf(evt.Wheel.Which)));
                     vw.NeedsRedraw = true;
                 }
                 break;
