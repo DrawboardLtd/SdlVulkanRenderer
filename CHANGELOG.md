@@ -13,6 +13,53 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 11.112
+
+**A press belongs to the pointer that made it** (upstream 8.1, #236). SDL reports the mouse, a pen and a touchscreen as separate mouse ids that
+all drive one cursor, so a pen stroke with the mouse parked, or a resting palm that SDL turns into touch-mouse events, got stray
+points (and sometimes the stroke's own release) mixed in. The new internal `PointerHold` (owned by `SdlWindowView`, reached through
+its `PointerDown`/`PointerUp`/`PointerMotion` entry points) decides, and its doc comment holds the rule and the reasons:
+
+- While a button is held, only the source that pressed it (mouse, touch mouse or pen mouse) moves the pointer; motion from another
+  source is dropped and never touches `MouseX`/`MouseY`. With nothing held, all three hover as before.
+- The owner's release goes out at the owner's own last position when another source's motion was held back since its last event,
+  because SDL has one shared position and on Windows sends the pen's lift before the pen's motion.
+- A press by another source takes the hold over (the owner's buttons are released at its last position, then a move, then the
+  press), so a lost release is cleared by the next press; a touch press while a pen holds is the palm and is ignored, and a source
+  whose press was ignored or whose buttons were released for another (a pen included) stays silent until each of those buttons is
+  up, and each of those releases is dropped once, so the host never sees a release twice.
+- The owner's second button, pressed after a stray move, goes out at the owner's own position, not the other source's.
+- No button is left stuck, on every platform (Android included, whose cancelled stroke sends only the pen leaving range): a pen
+  ends on SDL's pen-up and on leaving range (and a mouse-source release during a pen stroke is
+  dropped, so a mouse resync cannot cut it short); a mouse or touch owner's motion that lacks a held button releases it; a press
+  of a held button releases it first; a release stamped with another window goes to the view that holds that source, at the owner's own position (the event's
+  coordinates are relative to the other window).
+- Focus lost puts the hold in doubt rather than ending it (SDL's capture still delivers the release, and a tab torn off loses
+  focus mid-drag): the owner's next motion with its button down clears the doubt, another source's first motion or press ends it.
+- `SDLVK_FRAME_LOG`'s input line gains "held back": the events the hold dropped, so a person with a pen can see the stray mouse
+  events are the ones removed (`InputTrace.Summary.HeldBack`).
+
+**A pen is not a finger** (#236, its last point). The issue asked whether a palm resting beside a drawing pen counts as a finger.
+It did, and SDL 3.4.0 is why: it also reports a pen as a finger (touch id `PenTouchID`, finger id 1), and on Android and iOS a mouse
+as a finger of `MouseTouchID`, and `ActiveFingers` was keyed by the finger id alone. So a palm plus the pen was two fingers, a pinch
+began, and a host that drops mouse events at two (the PDF viewer) lost the stroke and its release. The finger rules now live on
+`SdlWindowView` (`FingerDown`/`FingerMotion`/`FingerUp`, with the touch id, finger id and pixel position; motion also takes whether the
+device is direct), so tests run what the loop runs; the loop only reads the SDL event:
+
+- A finger of `PenTouchID` or `MouseTouchID` is not counted and takes no part in a pinch.
+- `EventType.FingerCanceled` is a finger up, in the dispatch and in `InputTrace`. It was not handled, so a palm the system rejected
+  stayed in the count for good and every later touch counted as two.
+- While a pen holds a press, `ActiveFingerCount` reads 0 and no pinch is dispatched. A pen press that lands during a pinch sends
+  `OnPinchEnd` once, with the count already 0 before anything the press sends (the takeover's touch release included). It stays 0
+  until the pen's release has been dispatched.
+- Fingers that lift during the pen's hold send no `OnPinchEnd` (a host clears its drag on it, which would end the stroke). Fingers
+  still resting when the pen lifts count again but do not pinch from the old distance: a finger must land anew.
+
+`DebugInspector` still calls the `DispatchPointer*` methods directly and stays outside the hold.
+
+Upstream's 8.0 is not in this take: it only moves the package ids under the `SharpAstro.` prefix (and gives those packages
+their READMEs), and that rename comes with its own take.
+
 ## 11.111
 
 **The loop runs DIR.Lib's motion clock, and the caret's frame is a cause of its own** (upstream 7.127 to 7.129). The DIR.Lib

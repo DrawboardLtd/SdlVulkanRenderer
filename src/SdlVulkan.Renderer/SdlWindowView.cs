@@ -163,23 +163,143 @@ public sealed class SdlWindowView(SdlVulkanWindow window, VkRenderer renderer)
     // is withheld until the last button is released; an enter first drops it.
     // ---------------------------------------------------------------------------------------------
 
-    private uint _heldButtons;
+    private readonly PointerHold _hold = new();
+    private readonly List<PointerHold.Step> _steps = [];
     private bool _leavePending;
 
-    private static uint ButtonBit(byte sdlButton) => 1u << (sdlButton & 31);
+    /// <summary>Whether a button is held (by whichever source), which withholds a window leave.</summary>
+    private bool AnyButtonHeld => _hold.IsHeld;
 
-    /// <summary>Record a real button press (SDL path only).</summary>
-    internal void NoteButtonDown(byte sdlButton) => _heldButtons |= ButtonBit(sdlButton);
+    /// <summary>The source that holds the button(s), or null with nothing held.</summary>
+    internal InputTrace.Source? PressOwner => _hold.Owner;
 
-    /// <summary>Record a real button release (SDL path only).</summary>
-    internal void NoteButtonUp(byte sdlButton) => _heldButtons &= ~ButtonBit(sdlButton);
+    /// <summary>The events dropped since the last call because another source held a button (#236).</summary>
+    internal int TakeHeldBack() => _hold.TakeHeldBack();
+
+    // ---------------------------------------------------------------------------------------------
+    // Pointer entry points of the real SDL path (issue #236): SdlEventLoop calls these and nothing else for a mouse button,
+    // mouse motion, a pen's lift or leaving range, and focus lost. PointerHold decides who may move the pointer while a button
+    // is held (the rule is on that type); these apply its steps through the DispatchPointer* methods above and arm the frame as
+    // the loop always did. DebugInspector keeps calling the DispatchPointer* methods directly and stays outside the hold.
+    // ---------------------------------------------------------------------------------------------
+
+    /// <summary>Whether this view's hold belongs to <paramref name="source"/>.</summary>
+    internal bool HoldsFor(InputTrace.Source source) => _hold.Owner == source;
+
+    /// <summary>A real button press. A press arms a frame when it was dispatched; a dropped one arms none.</summary>
+    internal void PointerDown(InputTrace.Source source, byte sdlButton, float x, float y, byte clicks, InputModifier mods)
+    {
+        _steps.Clear();
+        if (source == InputTrace.Source.PenMouse)
+        {
+            BeginPenGate();
+        }
+        _hold.Down(source, sdlButton, x, y, _steps);
+        FinishRelease(Apply(mods, clicks));
+        EndPenGateIfReleased();
+    }
+
+    /// <summary>A real button release. Arms a frame when a handler took it, or a withheld leave it flushed.</summary>
+    internal void PointerUp(InputTrace.Source source, byte sdlButton, float x, float y, bool foreignWindow = false)
+    {
+        _steps.Clear();
+        _hold.Up(source, sdlButton, x, y, _steps, foreignWindow);
+        FinishRelease(Apply(InputModifier.None, 1));
+        EndPenGateIfReleased();
+    }
+
+    /// <summary>A real motion; <paramref name="buttons"/> is SDL's button state of the event (bit 0 the left button).</summary>
+    internal void PointerMotion(InputTrace.Source source, float x, float y, uint buttons, InputModifier mods)
+    {
+        _steps.Clear();
+        _hold.Move(source, x, y, buttons, _steps);
+        FinishRelease(Apply(mods, 1));
+        EndPenGateIfReleased();
+    }
+
+    /// <summary>SDL's pen-up (the pen's left button).</summary>
+    internal void PointerPenUp()
+    {
+        _steps.Clear();
+        _hold.PenUp(_steps);
+        FinishRelease(Apply(InputModifier.None, 1));
+        EndPenGateIfReleased();
+    }
+
+    /// <summary>SDL's pen out of range: every button the pen holds ends.</summary>
+    internal void PointerPenOut()
+    {
+        _steps.Clear();
+        _hold.PenOut(_steps);
+        FinishRelease(Apply(InputModifier.None, 1));
+        EndPenGateIfReleased();
+    }
+
+    /// <summary>The window lost focus: the hold is put in doubt, not ended (SDL's capture still delivers the release).</summary>
+    internal void PointerFocusLost() => _hold.FocusLost();
+
+    private bool _appliedUp;
+
+    // Dispatches the steps; returns whether a release or a drag move was taken by a handler (the redraw rule), and sets
+    // _appliedUp when any release went out so a withheld leave can follow.
+    private bool Apply(InputModifier mods, byte clicks)
+    {
+        var consumed = false;
+        _appliedUp = false;
+        foreach (var step in _steps)
+        {
+            switch (step.Kind)
+            {
+                case PointerHold.StepKind.Down:
+                    DispatchPointerDown(step.Button, step.X, step.Y, clicks, mods);
+                    consumed = true; // a press always arms a frame
+                    break;
+                case PointerHold.StepKind.Up:
+                    _appliedUp = true;
+                    if (DispatchPointerUp(step.Button, step.X, step.Y))
+                    {
+                        consumed = true;
+                    }
+                    break;
+                default:
+                    if (step.X != MouseX || step.Y != MouseY)
+                    {
+                        MouseX = step.X;
+                        MouseY = step.Y;
+                        if (DispatchPointerMove(step.X, step.Y, mods))
+                        {
+                            // Every move a handler took owes a frame, and frame pacing (NextFrameDueTimestamp) is the one
+                            // thing that sets its rate: all the moves of a refresh fold into the frame drawn at its end.
+                            // A 30 fps limit used to sit here that DROPPED the arm of a move inside its window, from
+                            // before pacing existed. A host then had to redraw the dropped move on a timer of its own,
+                            // and the two clocks beat against each other: frames 14 ms apart, then a 65 ms hole, 13
+                            // updates a second under a moving pointer (the atlas's hover and pan, 2026-11-25).
+                            ArmForPointerMove();
+                        }
+                    }
+                    break;
+            }
+        }
+        return consumed;
+    }
+
+    // After the steps: a release that cleared the last button sends a withheld leave, and a handled release arms a frame.
+    private void FinishRelease(bool consumed)
+    {
+        var leave = _appliedUp && FlushPendingLeave();
+        if (consumed || leave)
+        {
+            NeedsRedraw = true;
+        }
+        _steps.Clear();
+    }
 
     /// <summary>SDL's window mouse-leave. With no button held it goes out now as
     /// <see cref="InputEvent.PointerLeft"/> and returns what the handler returned; with one held it is withheld
     /// (see <see cref="FlushPendingLeave"/>) and returns false.</summary>
     internal bool DispatchPointerLeave()
     {
-        if (_heldButtons != 0)
+        if (AnyButtonHeld)
         {
             _leavePending = true;
             return false;
@@ -194,7 +314,7 @@ public sealed class SdlWindowView(SdlVulkanWindow window, VkRenderer renderer)
     /// <summary>After a release: sends the withheld leave once the last button is up. Returns what the handler returned.</summary>
     internal bool FlushPendingLeave()
     {
-        if (!_leavePending || _heldButtons != 0)
+        if (!_leavePending || AnyButtonHeld)
         {
             return false;
         }
@@ -218,10 +338,14 @@ public sealed class SdlWindowView(SdlVulkanWindow window, VkRenderer renderer)
     /// dispatch, so it multiplies straight onto the consumer's current zoom), anchorX, anchorY
     /// (pixels), source. For a touchscreen (<see cref="PinchSource.Touchscreen"/>) the anchor is the real
     /// finger midpoint; for a touchpad (<see cref="PinchSource.Touchpad"/>) it is the mouse cursor, since
-    /// touchpad touch coordinates are touchpad-relative and don't map to a screen location.</summary>
+    /// touchpad touch coordinates are touchpad-relative and don't map to a screen location. Only fingers of a real touch
+    /// device pinch: SDL also reports a pen, and on Android and iOS a mouse, as a finger, and those are not counted. No
+    /// pinch is dispatched while a pen holds a press, so a palm resting beside a drawing pen cannot zoom the page; fingers
+    /// resting when the pen lifts do not pinch from their old distance, a finger must land anew (#236).</summary>
     public Action<float, float, float, PinchSource>? OnPinch { get; set; }
 
-    /// <summary>Called when a pinch gesture ends (fingers lifted).</summary>
+    /// <summary>Called when a pinch gesture ends (fingers lifted), and once when a pen press lands during a pinch. Fingers
+    /// that lift while a pen holds a press send none, since a host clears its drag on it and that would end the stroke.</summary>
     public Action? OnPinchEnd { get; set; }
 
     /// <summary>Called on SDL TextInput. Parameter is the UTF-8 text string.</summary>
@@ -417,7 +541,12 @@ public sealed class SdlWindowView(SdlVulkanWindow window, VkRenderer renderer)
     // draws nothing (no present to a hidden window) until Shown/Restored, when the next frame begin rebuilds it.
     internal bool TrimmedByLoop;
     internal float MouseX, MouseY;
-    internal readonly Dictionary<long, (float X, float Y)> ActiveFingers = new();
+    // Fingers of a real touch device by finger id (never PenTouchID or MouseTouchID, see FingerDown).
+    private readonly Dictionary<long, (float X, float Y)> _fingers = new();
+    // Whether a pinch has started and not ended; OnPinchEnd goes out once per true.
+    private bool _pinchActive;
+    // True from a pen press until its release has been dispatched: ActiveFingerCount reads 0 and no pinch goes out.
+    private bool _penGate;
 
     // The finger separation the NEXT pinch scale is measured against. It is the separation at pinch
     // start only for the first dispatch; every dispatch then re-bases it to the current one, which is
@@ -490,8 +619,137 @@ public sealed class SdlWindowView(SdlVulkanWindow window, VkRenderer renderer)
     internal int RecoveriesSinceCleanFrame;
     internal long FailingSinceTick;
 
-    /// <summary>Number of active touch fingers on this window. Use to suppress mouse drag during pinch.</summary>
-    public int ActiveFingerCount => ActiveFingers.Count;
+    /// <summary>Number of active touch fingers on this window. Use to suppress mouse drag during pinch. Counts only
+    /// fingers of a real touch device (SDL's finger for a pen, <c>PenTouchID</c>, and for a mouse on Android and iOS,
+    /// <c>MouseTouchID</c>, are not fingers), and reads 0 while a pen holds a press: a palm resting beside a drawing pen
+    /// must not make a host drop the stroke's mouse events at two. It counts again once the pen's release has been
+    /// dispatched. A cancelled finger leaves the count as a lifted one does (#236).</summary>
+    public int ActiveFingerCount => _penGate ? 0 : _fingers.Count;
+
+    // A pen press begins the gate: the count reads 0 before anything the press sends goes out, and a pinch in progress ends once.
+    private void BeginPenGate()
+    {
+        if (_penGate)
+        {
+            return;
+        }
+        _penGate = true;
+        EndPinch();
+    }
+
+    private void EndPenGateIfReleased()
+    {
+        if (_penGate && _hold.Owner != InputTrace.Source.PenMouse)
+        {
+            _penGate = false;
+            // Fingers still resting count again but do not pinch from the distance they had: one must land anew.
+            PinchRefDist = 0f;
+        }
+    }
+
+    private void EndPinch()
+    {
+        if (!_pinchActive)
+        {
+            return;
+        }
+        _pinchActive = false;
+        PinchRefDist = 0f;
+        OnPinchEnd?.Invoke();
+    }
+
+    private static bool IsRealTouch(ulong touchId) => touchId != unchecked((ulong)SDL3.SDL.PenTouchID) && touchId != unchecked((ulong)SDL3.SDL.MouseTouchID);
+
+    /// <summary>A finger landed (SDL FingerDown), at <paramref name="x"/>,<paramref name="y"/> in pixels.</summary>
+    internal void FingerDown(ulong touchId, long fingerId, float x, float y)
+    {
+        if (!IsRealTouch(touchId))
+        {
+            return;
+        }
+        _fingers[fingerId] = (x, y);
+        if (!_penGate && _fingers.Count >= 2 && !_pinchActive)
+        {
+            PinchRefDist = FingerDistance();
+            _pinchActive = true;
+        }
+    }
+
+    /// <summary>A finger moved (SDL FingerMotion). <paramref name="direct"/> is whether the device is a touchscreen
+    /// (its midpoint is a screen point) rather than a touchpad (the mouse cursor anchors the pinch).</summary>
+    internal void FingerMotion(ulong touchId, long fingerId, float x, float y, bool direct)
+    {
+        if (!IsRealTouch(touchId))
+        {
+            return;
+        }
+        _fingers[fingerId] = (x, y);
+        if (_penGate || !_pinchActive || _fingers.Count < 2 || PinchRefDist <= 1f)
+        {
+            return;
+        }
+        var dist = FingerDistance();
+        // The factor for THIS dispatch, not the cumulative one since the pinch began: the reference is re-based to
+        // `dist` below, so each scale is measured against the previous dispatch and a consumer multiplies it onto its
+        // current zoom.
+        var scale = dist / PinchRefDist;
+
+        // A DIRECT device (touchscreen) reports coordinates relative to the window, so the finger midpoint is a real
+        // on-screen point: anchor zoom there. An INDIRECT device (laptop trackpad) reports touchpad-relative
+        // coordinates that don't map to the screen, so report the mouse cursor (what every other app does), tagged
+        // Touchpad so consumers can choose to centre.
+        float cx, cy;
+        PinchSource source;
+        if (direct)
+        {
+            (cx, cy) = FingerCenter();
+            source = PinchSource.Touchscreen;
+        }
+        else
+        {
+            cx = MouseX;
+            cy = MouseY;
+            source = PinchSource.Touchpad;
+        }
+        OnPinch?.Invoke(scale, cx, cy, source);
+        PinchRefDist = dist; // re-base: this is what makes the next scale per-event
+        NeedsRedraw = true;
+    }
+
+    /// <summary>A finger lifted (SDL FingerUp) or was cancelled by the system (SDL FingerCanceled): both leave the count.</summary>
+    internal void FingerUp(ulong touchId, long fingerId)
+    {
+        if (!IsRealTouch(touchId))
+        {
+            return;
+        }
+        _fingers.Remove(fingerId);
+        // During a pen's hold no pinch is active (it ended at the press), so a lifting palm sends no OnPinchEnd.
+        if (_pinchActive && _fingers.Count < 2)
+        {
+            EndPinch();
+        }
+    }
+
+    private float FingerDistance()
+    {
+        if (_fingers.Count < 2) return 0f;
+        using var e = _fingers.Values.GetEnumerator();
+        e.MoveNext(); var a = e.Current;
+        e.MoveNext(); var b = e.Current;
+        var dx = b.X - a.X;
+        var dy = b.Y - a.Y;
+        return MathF.Sqrt(dx * dx + dy * dy);
+    }
+
+    private (float cx, float cy) FingerCenter()
+    {
+        if (_fingers.Count < 2) return (MouseX, MouseY);
+        using var e = _fingers.Values.GetEnumerator();
+        e.MoveNext(); var a = e.Current;
+        e.MoveNext(); var b = e.Current;
+        return ((a.X + b.X) * 0.5f, (a.Y + b.Y) * 0.5f);
+    }
 
     /// <summary>Requests a redraw of this window on the next loop iteration.</summary>
     public void RequestRedraw() => NeedsRedraw = true;
