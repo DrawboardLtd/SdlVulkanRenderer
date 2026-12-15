@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using DIR.Lib;
 using Shouldly;
 using Xunit;
@@ -14,23 +15,22 @@ public class PointerLeaveTests
 {
     private static SdlWindowView NewView(List<InputEvent> seen, bool handled = true)
     {
-        var view = new SdlWindowView(null!, null!);
+        var view = new SdlWindowView(
+            (SdlVulkanWindow)RuntimeHelpers.GetUninitializedObject(typeof(SdlVulkanWindow)),
+            (VkRenderer)RuntimeHelpers.GetUninitializedObject(typeof(VkRenderer)));
         view.OnPointerInput = evt => { seen.Add(evt); return handled; };
         return view;
     }
 
-    // What SdlEventLoop does for a real press and release.
+    // What SdlEventLoop does for a real press and release: the view's entry points.
     private static void Press(SdlWindowView v, byte b)
-    {
-        v.NoteButtonDown(b);
-        v.DispatchPointerDown(b, 1f, 1f, 1, InputModifier.None);
-    }
+        => v.PointerDown(InputTrace.Source.Mouse, b, 1f, 1f, 1, InputModifier.None);
 
     private static bool Release(SdlWindowView v, byte b)
     {
-        v.NoteButtonUp(b);
-        var up = v.DispatchPointerUp(b, 1f, 1f);
-        return v.FlushPendingLeave() || up;
+        v.NeedsRedraw = false;
+        v.PointerUp(InputTrace.Source.Mouse, b, 1f, 1f);
+        return v.NeedsRedraw;
     }
 
     [Fact]
@@ -123,7 +123,7 @@ public class PointerLeaveTests
         var seen = new List<InputEvent>();
         var view = NewView(seen);
 
-        // DebugInspector calls the DispatchPointer* methods only: no NoteButton*, no leave.
+        // DebugInspector calls the DispatchPointer* methods only: no hold, no leave.
         view.DispatchPointerMove(5f, 5f);
         view.DispatchPointerDown(1, 5f, 5f, 1, InputModifier.None);
         view.DispatchPointerUp(1, 5f, 5f);
