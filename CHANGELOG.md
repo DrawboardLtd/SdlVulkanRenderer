@@ -13,6 +13,23 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 12.0
+
+**On DIR.Lib 12.4** (was 11.140). The major number follows DIR.Lib's, whose 12.0 only renamed its packages
+(`SharpAstro.DIR`); assemblies and namespaces keep their names, and a consumer that builds this repo from source changes
+nothing. Nothing in the renderer's own source changes. What a consumer will meet from DIR.Lib:
+
+- A label with an emoji is measured in the faces it is drawn in (12.4), so a button or tab with one is as wide as its
+  words, also where only `EmojiFontPath` is set. Text without an emoji measures as before.
+- A child in its narrow form is placed by the height it draws (12.3): a segmented bar that wraps no longer covers the
+  line below it.
+- A text field without the keyboard keeps a long value inside its box and ends it in an ellipsis, with the whole text on
+  hover (12.3).
+- A bare `http(s)://` or `www.` address in Markdown is a link (`MdLink.IsAutolink`), and a link with an `OnLink` shows the
+  pointer cursor (12.2).
+- `SharpAstro.Png` and `SharpAstro.Svg` 3.45 (12.1), so the inspector takes `SharpAstro.Png` 3.45 here too (was 3.42). A
+  consumer that pins either below 3.45 gets NU1605 on restore.
+
 ## 11.113
 
 **Tell the host which pointer pressed** (upstream 8.2, #238). New public enum `PointerSource` (`Mouse`, `Touch`, `Pen`) and

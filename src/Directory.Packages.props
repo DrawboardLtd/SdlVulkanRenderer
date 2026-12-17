@@ -52,7 +52,7 @@
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.0.0" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.3.0" />
     <PackageVersion Include="ModelContextProtocol" Version="2.2.0" />
-    <PackageVersion Include="SharpAstro.Png" Version="3.42.*" />
+    <PackageVersion Include="SharpAstro.Png" Version="3.45.*" />
     <PackageVersion Include="Shouldly" Version="4.3.0" />
     <PackageVersion Include="WebView2Aot" Version="1.4.1" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
