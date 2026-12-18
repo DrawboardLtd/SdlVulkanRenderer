@@ -13,6 +13,14 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 12.1
+
+**A CPU fill pays for its own pixels, not the surface's** (DIR.Lib, ahead of its 12.8). Nothing in the renderer's own
+source changes. `PolygonRasterizer` and `CoverageMask` clear, hand over and composite only the columns a fill touched,
+where every row a fill covered was cleared and walked across the whole surface width; no pixel moves. A CPU page render
+of a dense architectural sheet at 2048 px went from 1,354 to 362 ms. `CoverageMask.MaxRow(y, x0, values)` is new, and
+a transparent `FlushTo` now clears what it gathered instead of leaving it for the next operation.
+
 ## 12.0
 
 **On DIR.Lib 12.4** (was 11.140). The major number follows DIR.Lib's, whose 12.0 only renamed its packages
