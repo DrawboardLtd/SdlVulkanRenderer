@@ -43,9 +43,17 @@
     <None Include="buildTransitive/fetch-ios-frameworks.sh" Pack="true" PackagePath="buildTransitive/fetch-ios-frameworks.sh" />
   </ItemGroup>
 
+  <!-- DIR.Lib 13.0 moved the raster types to SharpAstro.Raster and the glyph rasterizer (and GlyphMapHint) to SharpAstro.Fonts. -->
+  <ItemGroup>
+    <Using Include="SharpAstro.Raster" />
+    <Using Include="SharpAstro.Fonts.Rendering" />
+    <Using Include="SharpAstro.Fonts.Tables.Cmap" />
+  </ItemGroup>
+
   <!--
-    DIR.Lib lives as a git submodule at ./DeviceIndependentRenderingLibrary (the drawboard DIR.Lib
-    fork) and is referenced by ProjectReference. This fork does NOT use upstream's UseLocalDirLib
+    DIR.Lib (widgets, layout and the renderer base; its raster types and glyph rasterizer come from SharpAstro.Raster
+    and SharpAstro.Fonts through it) lives as a git submodule at ./DeviceIndependentRenderingLibrary (the drawboard
+    DIR.Lib fork) and is referenced by ProjectReference. This fork does NOT use upstream's UseLocalDirLib
     sibling/nuget fallback: the drawboard DIR.Lib fork is not published to nuget.org, so CI checks
     out the submodule (submodules: recursive) and builds it in-tree. See CLAUDE.md.
   -->
