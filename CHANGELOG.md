@@ -13,6 +13,24 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 14.0
+
+**On DIR.Lib 14.0** (was 12.4), with upstream SdlVulkan.Renderer 9.0 taken: the renderer builds on the raster types
+from `SharpAstro.Raster` and the glyph rasterizer from `SharpAstro.Fonts`, both of which DIR.Lib now reaches through
+packages (Codecs 4.0, Fonts.Lib 3.0). The major number follows DIR.Lib's. What a consumer meets:
+
+- `RgbaImage`, `RGBAColor32`, `ContentTransform`, `Rotation90`, `CoverageMask` and `PolygonRasterizer` are
+  `SharpAstro.Raster` types (namespace `SharpAstro.Raster`); `ManagedFontRasterizer`, `GlyphIdentity` and the glyph
+  bitmaps are `SharpAstro.Fonts.Rendering`'s. The renderer's own sources take both namespaces as global usings (the
+  csproj), as upstream does; a consumer building this repo from source needs the same `using`s in its own code.
+- `Rgba32` is gone (Codecs 4.0): `RGBAColor32` is the one colour type, and `LerpTruncated` is the old `Rgba32.Lerp`.
+- Every SharpAstro codec package a consumer references must be 4.x: a 3.x `SharpAstro.Raster` beside
+  `SharpAstro.Codecs.Abstractions` 4.x defines `RGBAColor32` twice (CS0433). The inspector's `SharpAstro.Png` is 4.0.
+- `VkRenderer` and the cached-layer and thumbnail-capture paths change only for the moved types (upstream 9.0); no pixel
+  moves.
+
+DIR.Lib 14.0's own notes, MIGRATION.md 13.0 and 14.0, have the rest.
+
 ## 12.1
 
 **A CPU fill pays for its own pixels, not the surface's** (DIR.Lib, ahead of its 12.8). Nothing in the renderer's own
