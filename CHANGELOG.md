@@ -13,6 +13,15 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 14.1
+
+**A colour glyph in a palette of one hue: `ColorGlyphTint`** (upstream SdlVulkan.Renderer 9.1, on DIR.Lib 14.1). Set
+`Renderer.ColorGlyphTint` and the bitmap atlas rasterizes colour glyphs (COLR, SVG, CBDT) in the tint's colours through
+SharpAstro.Fonts 3.1's `GlyphTint`, keyed by the tint, so switching back finds them in their own colours still held. Text
+that is not a colour glyph draws as before. `ColorGlyphTintTests` holds it on a one-glyph Noto Color Emoji subset (OFL
+beside it). Additive. DIR.Lib 14.1 takes SharpAstro.Fonts 3.1, so a consumer building this repo from source needs Fonts
+3.1 or later. Also upstream's fix to the inspector's `McpException` cref (CS1574).
+
 ## 14.0
 
 **On DIR.Lib 14.0** (was 12.4), with upstream SdlVulkan.Renderer 9.0 taken: the renderer builds on the raster types
