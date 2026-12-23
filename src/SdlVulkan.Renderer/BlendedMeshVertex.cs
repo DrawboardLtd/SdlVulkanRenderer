@@ -20,7 +20,8 @@ public readonly struct BlendedMeshVertex
     private readonly byte _red, _green, _blue, _alpha;
 
     /// <param name="position">Where the corner is, in the mesh's own space.</param>
-    /// <param name="normal">The surface's direction there, of length 1. Either side: it is lit from both.</param>
+    /// <param name="normal">The surface's direction there, of length 1. Either side: it is lit from both. Zero for a surface that is
+    /// not lit and keeps its colour as it is.</param>
     /// <param name="color">Its colour, and in the alpha how much of what is behind it is hidden.</param>
     /// <param name="nearer">Its share of the draw's depth bias, 0 to 1. Two surfaces that lie in each other flicker as the mesh
     /// turns, unless one is drawn a little nearer than the other.</param>

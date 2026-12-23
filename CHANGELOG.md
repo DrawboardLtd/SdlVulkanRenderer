@@ -24,7 +24,8 @@ nothing where no region is open. Additive: `DrawMesh` and every existing pipelin
   See-through surfaces have to be drawn back to front, and across all of them, so a corner has a colour and an opacity of its own
   (`BlendedMeshVertex`, 24 bytes) and the triangles are drawn in the order of an index list. The caller sorts. The corners may stay
   in a buffer, so a turn sends indices alone. Depth is tested and not written: draw what is solid first. A corner can carry a share
-  of the depth bias, so that surfaces which would each have had a bias of their own still do in one draw.
+  of the depth bias, so that surfaces which would each have had a bias of their own still do in one draw. One without a direction is
+  not lit: a helper drawn into the model, such as a cutting plane, keeps the colour it was given.
 - **`DrawMeshEdges`: lines as wide as the caller says, in pixels, between two points of the model.** One 32-byte instance each
   (`MeshEdge`), cut where they pass the near end, and drawn a depth bias nearer so that an edge shows on the surface it bounds. An
   edge may carry the normals of the two faces that meet in it: with `isOutline` it is drawn only where one of them faces the viewer

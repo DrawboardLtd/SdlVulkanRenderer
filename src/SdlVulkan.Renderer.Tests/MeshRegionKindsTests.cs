@@ -160,6 +160,22 @@ public sealed class MeshRegionKindsTests(OffscreenGpuFixture gpu)
         PixelAt(asMesh, Centre, Centre).G.ShouldBeInRange(60, 180);
     }
 
+    /// <summary>A pane without a direction is not lit: it has the colour it was given, wherever the light stands and however much
+    /// of a highlight there is.</summary>
+    [Fact]
+    public void APaneWithoutADirectionKeepsItsColour()
+    {
+        if (gpu.Context is not { } ctx) { Skip(); return; }
+
+        var rgba = RenderFrame(ctx, renderer =>
+        {
+            renderer.BeginMeshRegion(0f, 0f, Size, Size).ShouldBeTrue();
+            renderer.DrawBlendedMesh(Pane(0.5f, new RGBAColor32(200, 120, 40, 255), Vector3.Zero), InOrder(1), Identity, Light, 0.4f, 20f);
+            renderer.EndMeshRegion();
+        });
+        ShouldBeNear(PixelAt(rgba, Centre, Centre), (200, 120, 40, 255));
+    }
+
     [Fact]
     public void PanesKeptInABufferAreDrawnFromTheirPlaceInIt()
     {
