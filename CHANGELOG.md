@@ -13,6 +13,17 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 14.2
+
+**Dependencies only: SharpAstro.Fonts 3.2, the Codecs packages at 4.8 and SharpAstro.AppShell 1.9.** Fonts 3.2 draws glyphs
+through SharpAstro.Raster's `PolygonRasterizer`, which needs Raster 4.7 or later, so the nested DIR.Lib raises its Raster, Png
+and Svg pins from 4.0 with it. A build beside a Fonts.Lib checkout, which compiles that checkout's HEAD, restores again.
+
+- **The Codecs floor rises to 4.8 and AppShell's to 1.9.** A consumer that pins one of them lower raises its pin in the same
+  change, or restore fails on a package downgrade (NU1605).
+- The CPU renderer's ellipses take Raster 4.4's rule (a pixel is in the ellipse when its centre is) and move by up to a
+  pixel. The GPU draws its own ellipses and does not change.
+
 ## 14.1
 
 **A colour glyph in a palette of one hue: `ColorGlyphTint`** (upstream SdlVulkan.Renderer 9.1, on DIR.Lib 14.1). Set
