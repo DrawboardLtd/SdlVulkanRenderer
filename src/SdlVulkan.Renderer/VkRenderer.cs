@@ -875,6 +875,24 @@ public sealed unsafe class VkRenderer : Renderer<VulkanContext>
     public void DrawMesh(ReadOnlySpan<float> vertices, ReadOnlySpan<float> mvp,
         RGBAColor32 color, System.Numerics.Vector3 lightDirection,
         System.Numerics.Vector3 specular, float shininess)
+        => DrawMesh(vertices, mvp, MeshMaterial.Of(color, specular, shininess), MeshLight.FromBothSides(lightDirection));
+
+    /// <summary>
+    /// <see cref="DrawMesh(ReadOnlySpan{float}, ReadOnlySpan{float}, RGBAColor32, System.Numerics.Vector3)"/> of a surface made of
+    /// <paramref name="material"/> in <paramref name="light"/>: with a lamp beside the viewer, which leaves one side of the mesh in the shade
+    /// and sets its highlights beside the middle, and with an ambient light that need not be the colour's.
+    /// </summary>
+    /// <param name="vertices">Position and normal of each corner, three corners a triangle.</param>
+    /// <param name="mvp">16 floats, column-major, to clip space.</param>
+    /// <param name="material">What the surface is made of.</param>
+    /// <param name="light">The light on it.</param>
+    /// <param name="isSeeThrough">
+    /// Whether what is behind the mesh shows through it, as far as the material's <see cref="MeshMaterial.Opacity"/> lets it. That is said of
+    /// the mesh and not of each of its walls: only the surface nearest to the viewer is drawn, so a bottle hides what is behind it once, and
+    /// its triangles may come in any order. It hides what is drawn after it and lies behind it, so draw the solid meshes first, and
+    /// then these, the farthest first.
+    /// </param>
+    public void DrawMesh(ReadOnlySpan<float> vertices, ReadOnlySpan<float> mvp, in MeshMaterial material, in MeshLight light, bool isSeeThrough = false)
     {
         if (!_inMeshRegion || _pipelines?.Mesh is null) return;
         if (mvp.Length < 16) return;
@@ -883,8 +901,7 @@ public sealed unsafe class VkRenderer : Renderer<VulkanContext>
 
         var offset = Surface.WriteVertices(vertices);
         if (offset == uint.MaxValue) return;
-        DrawMeshFrom(Surface.VertexBuffer, offset, (uint)(vertices.Length / floatsPerVertex), mvp, color,
-            lightDirection, specular, shininess);
+        DrawMeshFrom(Surface.VertexBuffer, offset, (uint)(vertices.Length / floatsPerVertex), mvp, material, light, isSeeThrough);
     }
 
     /// <summary>
@@ -899,17 +916,159 @@ public sealed unsafe class VkRenderer : Renderer<VulkanContext>
     public void DrawMesh(Vortice.Vulkan.VkBuffer buffer, ulong byteOffset, uint vertexCount, ReadOnlySpan<float> mvp,
         RGBAColor32 color, System.Numerics.Vector3 lightDirection,
         System.Numerics.Vector3 specular, float shininess)
+        => DrawMesh(buffer, byteOffset, vertexCount, mvp, MeshMaterial.Of(color, specular, shininess), MeshLight.FromBothSides(lightDirection));
+
+    /// <summary>
+    /// <see cref="DrawMesh(ReadOnlySpan{float}, ReadOnlySpan{float}, in MeshMaterial, in MeshLight, bool)"/> from a buffer the caller keeps
+    /// (<see cref="CreatePersistentVertexBuffer"/>).
+    /// </summary>
+    public void DrawMesh(Vortice.Vulkan.VkBuffer buffer, ulong byteOffset, uint vertexCount, ReadOnlySpan<float> mvp,
+        in MeshMaterial material, in MeshLight light, bool isSeeThrough = false)
     {
         if (!_inMeshRegion || _pipelines?.Mesh is null) return;
         if (mvp.Length < 16 || buffer.IsNull || vertexCount < 3) return;
-        DrawMeshFrom(buffer, byteOffset, vertexCount, mvp, color, lightDirection, specular, shininess);
+        DrawMeshFrom(buffer, byteOffset, vertexCount, mvp, material, light, isSeeThrough);
+    }
+
+    /// <summary>
+    /// Draws a solid mesh whose corners each have a material of their own, which runs from one corner to the next: a model that has its
+    /// colours by point, such as a scan or a plot of stress. Three corners a triangle, depth-tested and lit as
+    /// <see cref="DrawMesh(ReadOnlySpan{float}, ReadOnlySpan{float}, in MeshMaterial, in MeshLight, bool)"/>'s are.
+    /// </summary>
+    public void DrawColoredMesh(ReadOnlySpan<ColoredMeshVertex> vertices, ReadOnlySpan<float> mvp, in MeshLight light)
+    {
+        if (!_inMeshRegion || _pipelines?.Mesh is null || vertices.Length < 3) return;
+        var offset = Surface.WriteVertices(MemoryMarshal.Cast<ColoredMeshVertex, float>(vertices));
+        if (offset == uint.MaxValue) return;
+        DrawColoredMesh(Surface.VertexBuffer, offset, (uint)vertices.Length, mvp, light);
+    }
+
+    /// <summary>
+    /// <see cref="DrawColoredMesh(ReadOnlySpan{ColoredMeshVertex}, ReadOnlySpan{float}, in MeshLight)"/> from a buffer the caller keeps
+    /// (<see cref="CreatePersistentVertexBuffer"/> of the vertices as they stand).
+    /// </summary>
+    public void DrawColoredMesh(Vortice.Vulkan.VkBuffer buffer, ulong byteOffset, uint vertexCount, ReadOnlySpan<float> mvp, in MeshLight light)
+    {
+        if (!_inMeshRegion || _pipelines?.Mesh is not { } mesh) return;
+        if (mvp.Length < 16 || buffer.IsNull || vertexCount < 3) return;
+
+        Span<float> pc = stackalloc float[VkMeshPipeline.PushConstantFloats];
+        WriteMeshConstants(pc, mvp, default, light);
+        BindPipeline(mesh.ByCorner);
+        BindMeshVertices(mesh.Layout, pc, buffer, byteOffset);
+        Surface.DeviceApi.vkCmdDraw(_currentCmd, vertexCount, 1, 0, 0);
+    }
+
+    /// <summary>
+    /// Draws a mesh with a picture on it into the open region, lit and depth-tested as
+    /// <see cref="DrawMesh(ReadOnlySpan{float}, ReadOnlySpan{float}, in MeshMaterial, in MeshLight, bool)"/> draws one of a single material.
+    /// <paramref name="vertices"/> is position (3), normal (3) and the picture's coordinate (2) a vertex, (0, 0) being the picture's first
+    /// texel. The picture is multiplied with the ambient and the diffuse light, a white material showing it as it is, and the highlight lies
+    /// on top of it.
+    /// </summary>
+    /// <param name="vertices">The corners.</param>
+    /// <param name="picture">The set of the picture's texture; one that is to repeat, or is seen from afar, is made by
+    /// <see cref="VkTexture.CreateTiled"/>.</param>
+    /// <param name="mvp">16 floats, column-major, to clip space.</param>
+    /// <param name="material">What the surface is made of under the picture.</param>
+    /// <param name="light">The light on it.</param>
+    /// <param name="isSeeThrough">Whether what is behind it shows as far as the picture and the material let it, once, as
+    /// <see cref="DrawMesh(ReadOnlySpan{float}, ReadOnlySpan{float}, in MeshMaterial, in MeshLight, bool)"/> has it; where the picture is
+    /// clear nothing is there. Otherwise a texel that is more than half there is solid, and one that is less is a hole.</param>
+    public void DrawTexturedMesh(ReadOnlySpan<float> vertices, VkDescriptorSet picture, ReadOnlySpan<float> mvp,
+        in MeshMaterial material, in MeshLight light, bool isSeeThrough = false)
+    {
+        const int floatsPerVertex = (int)(VkMeshPipeline.TexturedVertexStride / sizeof(float));
+        if (!_inMeshRegion || _pipelines?.Mesh is null || vertices.Length < floatsPerVertex * 3) return;
+        var offset = Surface.WriteVertices(vertices);
+        if (offset == uint.MaxValue) return;
+        DrawTexturedMesh(Surface.VertexBuffer, offset, (uint)(vertices.Length / floatsPerVertex), picture, mvp, material, light, isSeeThrough);
+    }
+
+    /// <summary>
+    /// <see cref="DrawTexturedMesh(ReadOnlySpan{float}, VkDescriptorSet, ReadOnlySpan{float}, in MeshMaterial, in MeshLight, bool)"/>
+    /// from a buffer the caller keeps (<see cref="CreatePersistentVertexBuffer"/>).
+    /// </summary>
+    public void DrawTexturedMesh(Vortice.Vulkan.VkBuffer buffer, ulong byteOffset, uint vertexCount, VkDescriptorSet picture,
+        ReadOnlySpan<float> mvp, in MeshMaterial material, in MeshLight light, bool isSeeThrough = false)
+    {
+        if (!_inMeshRegion || _pipelines?.Mesh is not { } mesh) return;
+        if (mvp.Length < 16 || buffer.IsNull || picture == VkDescriptorSet.Null || vertexCount < 3) return;
+
+        Span<float> pc = stackalloc float[VkMeshPipeline.PushConstantFloats];
+        WriteMeshConstants(pc, mvp, material, light, isSeeThrough);
+        var layout = Surface.GraphicsDevice.DescriptorSetLayout;
+        var pass = FirstPass(vertexCount, isSeeThrough);
+        BindPipeline(mesh.Textured(layout, pass));
+        Surface.DeviceApi.vkCmdBindDescriptorSets(_currentCmd, VkPipelineBindPoint.Graphics, mesh.TexturedLayout, 0, 1, &picture, 0, null);
+        BindMeshVertices(mesh.TexturedLayout, pc, buffer, byteOffset);
+        Surface.DeviceApi.vkCmdDraw(_currentCmd, vertexCount, 1, 0, 0);
+        if (pass != VkMeshPipeline.MeshPass.Nearest) return;
+        BindPipeline(mesh.Textured(layout, VkMeshPipeline.MeshPass.Over));
+        Surface.DeviceApi.vkCmdDraw(_currentCmd, vertexCount, 1, 0, 0);
+    }
+
+    /// <summary>
+    /// The pass a mesh is drawn in, or the first of the two of a see-through one. One triangle cannot lie over itself, and takes one: a
+    /// model made of thousands of them, each a mesh with a colour of its own, would else change the pipeline twice for each.
+    /// </summary>
+    private static VkMeshPipeline.MeshPass FirstPass(uint vertexCount, bool isSeeThrough)
+        => !isSeeThrough ? VkMeshPipeline.MeshPass.Solid : vertexCount == 3 ? VkMeshPipeline.MeshPass.Once : VkMeshPipeline.MeshPass.Nearest;
+
+    private void BindMeshVertices(VkPipelineLayout layout, ReadOnlySpan<float> constants, Vortice.Vulkan.VkBuffer buffer, ulong byteOffset)
+    {
+        var api = Surface.DeviceApi;
+        fixed (float* pPC = constants)
+            api.vkCmdPushConstants(_currentCmd, layout, VkShaderStageFlags.Vertex | VkShaderStageFlags.Fragment, 0,
+                VkMeshPipeline.PushConstantFloats * sizeof(float), pPC);
+        api.vkCmdBindVertexBuffers(_currentCmd, 0, 1, &buffer, &byteOffset);
     }
 
     private void DrawMeshFrom(Vortice.Vulkan.VkBuffer buffer, ulong byteOffset, uint vertexCount, ReadOnlySpan<float> mvp,
-        RGBAColor32 color, System.Numerics.Vector3 lightDirection,
-        System.Numerics.Vector3 specular, float shininess)
+        in MeshMaterial material, in MeshLight light, bool isSeeThrough)
     {
+        Span<float> pc = stackalloc float[VkMeshPipeline.PushConstantFloats];
+        WriteMeshConstants(pc, mvp, material, light, isSeeThrough);
 
+        // Through the bind cache, so a model of many parts binds the pipeline once; the 2D draw that
+        // follows the region rebinds its own through the same cache.
+        var mesh = _pipelines!.Mesh!;
+        var pass = FirstPass(vertexCount, isSeeThrough);
+        BindPipeline(mesh.Of(pass));
+        mesh.Draw(_currentCmd, pc, buffer, byteOffset, vertexCount);
+        if (pass != VkMeshPipeline.MeshPass.Nearest) return;
+        BindPipeline(mesh.Of(VkMeshPipeline.MeshPass.Over));
+        Surface.DeviceApi.vkCmdDraw(_currentCmd, vertexCount, 1, 0, 0);
+    }
+
+    /// <summary>The push block of a lit mesh: the matrix, then the material and the light.</summary>
+    private void WriteMeshConstants(Span<float> pc, ReadOnlySpan<float> mvp, in MeshMaterial material, in MeshLight light, bool isSeeThrough = false)
+    {
+        WriteMeshMatrix(pc, mvp);
+        material.Diffuse.CopyTo(pc[16..]);
+        pc[19] = material.Opacity;
+        material.Specular.CopyTo(pc[20..]);
+        pc[23] = material.Shininess;
+        light.Viewer.CopyTo(pc[24..]);
+        var packed = MemoryMarshal.Cast<float, uint>(pc[28..]);
+        packed[0] = Ten(material.Ambient.X) | Ten(material.Ambient.Y) << 10 | Ten(material.Ambient.Z) << 20;
+        packed[1] = Folded(light.ToLamp);
+        packed[2] = Folded(light.Halfway);
+        packed[3] = (light.IsFromBothSides ? 1u : 0u) | (isSeeThrough ? 2u : 0u)
+            | Ten(material.Mirrored.X) << 2 | Ten(material.Mirrored.Y) << 12 | Ten(material.Mirrored.Z) << 22;
+
+        static uint Ten(float share) => (uint)MathF.Round(Math.Clamp(share, 0f, 1f) * 1023f);
+
+        static uint Folded(Vector3 direction)
+        {
+            var (x, y) = MeshLight.Fold(direction);
+            return (ushort)x | (uint)(ushort)y << 16;
+        }
+    }
+
+    /// <summary>What the push block of every mesh shader begins with: the matrix, taken on to the region.</summary>
+    private void WriteMeshMatrix(Span<float> pc, ReadOnlySpan<float> mvp)
+    {
         // Clip space → the region's rect → device → NDC, folded into the matrix AFTER the caller's mvp.
         // Into the matrix rather than a viewport so the viewport never changes: Vulkan 1.0 requires it
         // to lie inside the framebuffer, and a region half off screen is an ordinary case here, not one
@@ -922,7 +1081,6 @@ public sealed unsafe class VkRenderer : Renderer<VulkanContext>
         var proj = new Matrix3x2(2f / _width, 0f, 0f, 2f / _height, -1f, -1f);
         var a = toRegion * _contentTransform.ToMatrix3x2() * proj;
 
-        Span<float> pc = stackalloc float[VkMeshPipeline.PushConstantFloats];
         for (var c = 0; c < 4; c++)
         {
             var m0 = mvp[c * 4 + 0];
@@ -933,24 +1091,6 @@ public sealed unsafe class VkRenderer : Renderer<VulkanContext>
             pc[c * 4 + 2] = mvp[c * 4 + 2];
             pc[c * 4 + 3] = m3;
         }
-        pc[16] = color.Red / 255f;
-        pc[17] = color.Green / 255f;
-        pc[18] = color.Blue / 255f;
-        pc[19] = color.Alpha / 255f;
-        pc[20] = lightDirection.X;
-        pc[21] = lightDirection.Y;
-        pc[22] = lightDirection.Z;
-        pc[23] = 0f;
-        pc[24] = specular.X;
-        pc[25] = specular.Y;
-        pc[26] = specular.Z;
-        pc[27] = shininess;
-
-        // Through the bind cache, so a model of many parts binds the pipeline once; the 2D draw that
-        // follows the region rebinds its own through the same cache.
-        var mesh = _pipelines!.Mesh!;
-        BindPipeline(mesh.Pipeline);
-        mesh.Draw(_currentCmd, pc, buffer, byteOffset, vertexCount);
     }
 
     private bool _inMeshRegion;
