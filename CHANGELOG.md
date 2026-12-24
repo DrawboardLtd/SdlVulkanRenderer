@@ -13,6 +13,36 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 14.3
+
+**A mesh region lights its surfaces by a lamp beside the viewer, and a mesh may be see-through, coloured by corner, or have a picture on
+it.** (Upstream SdlVulkan.Renderer 9.4.) All of them are drawn between `BeginMeshRegion` and `EndMeshRegion`, sort by the depth of what the region has already drawn, and do
+nothing where no region is open. Additive: the calls of `DrawMesh` there were stay, and what they draw is the same but for a level where a
+channel is rounded.
+
+- **A light and a material** (`MeshLight`, `MeshMaterial`), for new overloads of `DrawMesh` and for all the rest. There was one direction
+  for the lamp and the highlight, the lamp lit both sides of a surface, and a quarter of the colour stood for the ambient light, so a
+  model was about as bright all round. Now the lamp may stand beside the viewer, a surface has an ambient, a diffuse and a specular
+  colour, and all are lit by the law of Blinn and Phong. The side that is lit is the one that is seen, however a triangle is wound and
+  whichever way its normals point; near an outline, where the normals of a rounded surface run on past it, the triangle says which side
+  that is. A material may also have light that neither a picture on it nor its opacity takes down (`Mirrored`), such as the mirror image of
+  what is around it. `MeshLight.FromBothSides` and `MeshMaterial.Of` are what the older calls had.
+- **`DrawMesh(…, isSeeThrough: true)`: a mesh that lets what is behind it through.** Without it a colour whose alpha is below 255 replaces
+  what was there, alpha included, and leaves a hole in a cached layer that is blended over the window later. The material's opacity is said of
+  the mesh and not of each of its walls: only its surface nearest to the viewer is blended, so a bottle hides what is behind it once, and its
+  triangles may come in any order. The mesh is drawn twice for that, first its depth alone (one triangle once). It hides what is drawn after it and lies
+  behind it: draw the solid meshes first and then these, the farthest first.
+- **`DrawColoredMesh`: a solid whose corners each have a material of their own** (`ColoredMeshVertex`, 32 bytes), which runs from one to the
+  next: a scan, or a plot of stress.
+- **`DrawTexturedMesh`: triangles with a picture.** It is multiplied with the ambient and the diffuse light, and the highlight lies on top
+  of it. Drawn as a solid, a texel that is more than half there is solid and one that is less is a hole, depth included. With
+  `isSeeThrough` what is behind it shows as far as the picture and the material let it.
+- **`VkTexture.CreateTiled`: a texture for such a picture.** It repeats past its edges, and from afar it is taken from a smaller version
+  of itself, without which a brick wall flickers with single pixels. `VkTexture.WithSmallerVersions` makes those, on any thread.
+- The pipelines are built when one of them is first used. A mesh's push constants take 128 bytes, which is what every device has.
+
+`MeshRegionKindsTests` holds each of them against pixels, and `MeshLightTests` what is worked out before a device is asked.
+
 ## 14.2
 
 **Dependencies only: SharpAstro.Fonts 3.2, the Codecs packages at 4.8 and SharpAstro.AppShell 1.9.** Fonts 3.2 draws glyphs
