@@ -13,6 +13,21 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 14.5
+
+**A mesh coloured by corner may let what is behind it through, a mesh may mirror a picture of its surroundings, and a picture on a surface that runs away
+from the viewer is sharp.** (Upstream SdlVulkan.Renderer 9.7.) All of it is added; what was there is drawn as before but for such pictures.
+
+- **`DrawColoredMesh` takes a material for all of the mesh**, which the corners' are multiplied by, and may be drawn see-through as the other
+  meshes are: a scan or a plot of stress can be lighter, tinted, marked or half there in one frame and not in the next, from the same corners. A
+  corner has an opacity now, which runs to the next as its colour does. A solid has no use for it, as before.
+- **`DrawMirrored`** adds to a mesh that has been drawn what it mirrors of a picture of its surroundings, a panorama that goes once round the z axis.
+  Chrome and polished parts of a CAD model have hardly any other look; the mean of such a picture made them a flat grey. It is there where the mesh
+  is seen and nowhere else, in a pane as well and not in a hole.
+- **A picture on a mesh is filtered anisotropically**, by up to eight samples, on a device that offers it (`samplerAnisotropy`, which is turned on
+  then). At a flat angle a text on a label was blurred along the lines it is written in.
+- `VkMeshPipeline.Colored` and `VkMeshPipeline.Mirroring` are the pipelines of the two. `ByCorner` is the first of a solid, as it was.
+
 ## 14.4
 
 **Up to four lamps light a mesh, highlights are where the viewer sees them from where they stand, and a picture may have something else than
