@@ -13,6 +13,27 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 14.4
+
+**Up to four lamps light a mesh, highlights are where the viewer sees them from where they stand, and a picture may have something else than
+itself beyond its edges.** (Upstream SdlVulkan.Renderer 9.5.) What is new is added, and two things that were there change: a highlight in a perspective, and what a caller of the
+public `VkMeshPipeline` passes to its `Draw`, which is 32 floats as before, with those after the matrix laid out anew.
+
+- **Several lamps** (`MeshLamp`, `MeshLight.FromLamps`): three that hang about the mesh and one that goes with the viewer, each in a colour of
+  its own and with a highlight of its own. Their light is added up. There was one, white, so a model that a CAD program lights from several sides
+  could only be drawn with the one that comes nearest to them. A lamp may have another one opposite to it (`IsOnBothSides`), and three of those
+  along the axes light a mesh all round.
+- **In a perspective a highlight is where the viewer sees it from where they stand**, so on a flat wall it fades from one end to the other. It was
+  taken to be seen from one direction all over the mesh. A parallel view may name such a place too (`MeshLight.HighlightsFrom`), as what draws CAD
+  models does.
+- **Normals that are on the side that is seen already** (`MeshLight.IsSideGiven`), for a line of a few pixels along the edge of a surface: it is
+  lit as the surface is, and its own triangles, which face the viewer, have no say in it. Its corners do not say where on the surface it is, so
+  its highlight is seen from one direction, that to the viewer: in a perspective it is as the surface's in the middle of the view.
+- **What is beyond a picture** (`PictureBeyond`, two more parameters of `VkTexture.CreateTiled`): the picture again, as before, or every other
+  time its mirror image, or its edge drawn on, across and down each by itself.
+- The lamps are in the 128 bytes that a draw has for all it says, as before. The colours of the material and of the lamps take ten bits a channel
+  there for that, so a colour may come out a level lighter or darker than it did.
+
 ## 14.3
 
 **A mesh region lights its surfaces by a lamp beside the viewer, and a mesh may be see-through, coloured by corner, or have a picture on
