@@ -13,6 +13,22 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 14.11
+
+**On DIR.Lib 14.11: labels keep their words, disabled controls can be read, and an emoji has no dark rim.** (Upstream SdlVulkan.Renderer 9.2 to 9.7.
+What draws 3D meshes there is in 14.3 to 14.5 already.) Additive: a program that states nothing about its frames sees no change of them.
+
+- **A glyph of the bitmap atlas is drawn in its ink to its last pixel, and a colour glyph in its own colours.** `tex.frag` guessed from each texel
+  whether it was a colour's, and guessed wrong at the edge of an outline, which stayed white (a line of white under the tick on a button), and for
+  what is white in a colour glyph, which took the ink. The font says which it is now (`RgbaGlyphBitmap.IsColored`), and the atlas is premultiplied.
+  `BitmapGlyphInkTests` holds it.
+- **A frame schedule**: a cause may say which rectangle it changed (`SdlWindowView.RequestRedraw(RectF32)`), and the loop narrows the frame to it when
+  every cause has; what is driven by time is declared (`TimeDrivenInterval`, `SetTimeDrivenDueIn`, `DeclareTick`) and paced by what a frame costs. For
+  a window with a loop of its own there is the pure `FrameSchedule`. README "Frame schedule" has the rules.
+- **A narrowed frame clears its region** to the frame's clear colour before it is painted, as a full frame clears the whole image. It was painted over
+  what was there, so on a transparent window old text stayed under the new.
+- SharpAstro.Fonts 3.5 through DIR.Lib, and SharpAstro.Png 4.15. Under `ColorGlyphTint` a dark glyph is drawn brighter than before.
+
 ## 14.5
 
 **A mesh coloured by corner may let what is behind it through, a mesh may mirror a picture of its surroundings, and a picture on a surface that runs away

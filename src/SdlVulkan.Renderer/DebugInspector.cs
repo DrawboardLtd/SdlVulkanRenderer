@@ -22,7 +22,7 @@ namespace SdlVulkan.Renderer;
 /// <see cref="SdlEventLoop.OnLoopIteration"/> by <see cref="Attach(SdlEventLoop, SdlWindowView, DebugInspectorOptions)"/>.
 /// That per-iteration hook fires EVERY loop iteration -- including while a window is minimized and
 /// nothing renders -- so commands keep draining on a minimized window (a per-frame hook would not).
-/// Enqueueing still calls <see cref="SdlWindowView.RequestRedraw"/> to wake the loop promptly
+/// Enqueueing still calls <see cref="SdlWindowView.RequestRedraw()"/> to wake the loop promptly
 /// (latency bounded by the loop's ~16ms wait).
 /// </para>
 /// <para>
@@ -1140,11 +1140,13 @@ public sealed class DebugInspector : IDisposable, IDebugInspectorHost, IDebugIns
         NoteSource(source);
         // The modifiers ride on every motion event, as a held key does on real ones, so a hover that
         // answers to a key (the atlas previewing a Ctrl+click) can be driven without a keyboard.
-        var consumed = _view.DispatchPointerMove(x1, y1, mods, source);
+        // Each step is a dispatch of its own for the frame schedule, as a real move is: a step is narrowed only to a
+        // rectangle its own handler stated, never to one stated before it.
+        var consumed = _view.DispatchPointerMoveTellingFrames(x1, y1, mods, source);
         for (var i = 1; i <= steps; i++)
         {
             var t = (float)i / steps;
-            consumed |= _view.DispatchPointerMove(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, mods, source);
+            consumed |= _view.DispatchPointerMoveTellingFrames(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, mods, source);
         }
 
         // A move the app took owes the frame a real move owes: one armed FOR A POINTER MOVE, so an app that narrows such
