@@ -165,10 +165,24 @@ public sealed unsafe class SdlVulkanWindow : IDisposable, IActivatableWindow
     /// <paramref name="clickThroughOnFocus"/> is false nothing is touched, so SDL's default (or a value the host
     /// set itself) stands. Internal so the tests can read the hint back without a window.
     /// </summary>
+    /// <remarks>
+    /// <c>SDL_HINT_IME_IMPLEMENTED_UI</c> is set to "composition": what an input method has typed and not yet committed is
+    /// drawn in the app's own field (<see cref="SdlWindowView.Ui"/>, or <see cref="SdlWindowView.OnTextEditing"/>), and its
+    /// candidates in the platform's own window. By SDL's default the platform draws both, and on Windows SDL then sends NO
+    /// <c>SDL_EVENT_TEXT_EDITING</c> at all: the composition stood in a box of the system's at the window's top left, and a
+    /// handler for the event was never called. X11 reads the hint as a window is created, so it cannot wait for the first
+    /// field. A value that is already there stands, the host's (<c>SDL_SetHint</c>) or the environment's
+    /// (<c>SDL_IME_IMPLEMENTED_UI</c>): an app that pumps SDL's events itself and draws no composition sets "none" before it
+    /// creates its window, and keeps the system's box. So does an app on <see cref="SdlEventLoop"/> that starts text input and
+    /// handles only <see cref="SdlWindowView.OnTextInput"/> (no <see cref="SdlWindowView.Ui"/>, no
+    /// <see cref="SdlWindowView.OnTextEditing"/>): without one of those three it shows nothing while text is composed.
+    /// </remarks>
     internal static void ApplyInitHints(bool clickThroughOnFocus)
     {
         if (clickThroughOnFocus)
             SetHint(Hints.MouseFocusClickthrough, "1");
+        if (GetHint(Hints.IMEImplementedUI) is null)
+            SetHint(Hints.IMEImplementedUI, "composition");
     }
 
     /// <summary>
@@ -300,6 +314,7 @@ public sealed unsafe class SdlVulkanWindow : IDisposable, IActivatableWindow
     /// <paramref name="cursorOffset"/> is the caret's offset from the left of that rect.
     /// </summary>
     /// <remarks>
+    /// <para>Not needed in a window whose view has its <see cref="SdlWindowView.Ui"/>: the loop calls it.</para>
     /// Call it while a field is focused, whenever the caret moves. The platform has no other way to know:
     /// SDL does not track your caret, so without this the candidate window lands wherever the IME
     /// defaults to, typically covering the text being typed. Pair it with
@@ -313,6 +328,18 @@ public sealed unsafe class SdlVulkanWindow : IDisposable, IActivatableWindow
         // of this stack local is safe to hand over.
         SDL3.SDL.SetTextInputArea(Handle, (nint)(&rect), cursorOffset);
     }
+
+    /// <summary>
+    /// On Windows, has the input method drop what is typed and not yet committed, and close its candidates; text input stays on.
+    /// For a field that is given up while text is composed in it. SDL then sends an empty <c>SDL_EVENT_TEXT_EDITING</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>SDL ends a composition on Windows only.</b> Elsewhere (Linux, macOS, iOS) this does nothing, and the composition
+    /// goes on in whichever field has the keyboard next.</para>
+    /// <para>Not needed in a window whose view has its <see cref="SdlWindowView.Ui"/>: the loop calls it when the keyboard
+    /// goes to another field.</para>
+    /// </remarks>
+    public void ClearComposition() => SDL3.SDL.ClearComposition(Handle);
 
     /// <summary>
     /// Sets the window's icon: the title bar mark, the taskbar or dock button, and the alt-tab entry.
