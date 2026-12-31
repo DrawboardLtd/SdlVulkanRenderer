@@ -13,6 +13,47 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 14.17
+
+**On DIR.Lib 14.17: a window does not stand still while text with new characters comes in, and Chinese, Japanese and Korean are typed in the
+field.** (Upstream SdlVulkan.Renderer 9.8 and 9.9.) Letters stored on disk are made anew once where SharpAstro.Fonts 3.11 is used.
+
+**A window does not stand still while text with new characters comes in** (#256). `MeasureText` and `DrawText` made the glyph of every character they
+met for the first time before they went on, 8 ms for a Chinese one. On an ARM laptop the frame in which pilot's chat page got an answer with 42 of
+them took 370 ms, and 1 s with 100. Now the longest frame is 6 ms, and 12 (medians of five runs; at worst 110 and 33 ms, waiting for a free core).
+
+- **Text is laid out at once, by sizes read off the outlines of its glyphs**, the same to the bit as the glyphs' own. The pixels are made on other
+  threads, and a new character shows a frame or a few later, in its place, so nothing moves when it comes.
+- **`VkRenderer.RasterizeGlyphsInBackground`** says which way it goes. It is on for a window and off for an off-screen target, where a picture is often
+  taken of a single frame: what was measured before that frame began is in it, as before.
+- **A host with a loop of its own draws again while `FontAtlasDirty` is true**, as it had to before, or a new character does not show. `SdlEventLoop`
+  does that. A host that draws its window once and looks no further turns the property off. One that keeps a picture with text in it (a cached
+  layer, a thumbnail) draws that again too until `FontAtlasDirty` is false, or it keeps a gap.
+- An emoji is made at once in either case, and the `PreWarm` methods and the glyph batches do what they did.
+
+**Chinese, Japanese and Korean are typed in the field, not in a box at the window's corner.** What an input method has typed and not yet
+committed (`ni'hao`) shows in the field that has the keyboard, underlined, and its candidates open under it. An app that gives the view its
+`Ui` needs nothing else: neither a handler nor a call.
+
+- **SDL is told that the app draws the composition** (`SDL_HINT_IME_IMPLEMENTED_UI` = "composition", before `SDL_Init`). By its default the
+  platform draws it, and on Windows SDL then sends no `SDL_EVENT_TEXT_EDITING` at all. So `OnTextEditing`, which came with upstream's 7.20, was never
+  called there, and the composition stood in a box of the system's: at the window's top left, or at the caret in an app that called
+  `SetTextInputArea`. The candidates stay the platform's own window.
+- **The loop does the rest for a view with its `Ui`**: the composition goes into the focused field, and after each frame the platform is told
+  where that field's caret was painted, in window coordinates. The place stays where the composition began while it is typed, so the candidates do
+  not run along with every letter; they go under the clause that is converted where the input method names one, as the Japanese ones do. A caret the
+  input method did not say (-1) is after what is typed.
+- **On Windows a composition ends when another field takes the keyboard.** The input method knows nothing of the app's fields, so the next key
+  typed all of it into the new one. `SdlVulkanWindow.ClearComposition` is that call, for an app that needs it itself. SDL ends a composition
+  on Windows only: elsewhere the call does nothing, and the composition goes on in the field that has the keyboard now.
+- `OnTextEditing` and `SetTextInputArea` are as they were. **An app that wired them by hand drops both when it takes this**, with `Ui` set:
+  its own `SetTextInputArea` with the moving caret wins over the held place, since the loop says that place once, so the candidates would
+  run along with every letter; and its handler would set the composition again, with SDL's -1 for a caret that was not said.
+- **An app that pumps SDL's events itself** and draws no composition would show nothing while text is composed: it sets the hint to "none"
+  before it creates its window, and keeps the system's box. A value that is already there stands, the environment's too.
+- **The same for an app on `SdlEventLoop` that starts text input and handles only `OnTextInput`** (no `Ui`, no `OnTextEditing`): it had the
+  system's box until now and would show nothing while text is composed. It sets `Ui`, or `OnTextEditing`, or the hint to "none".
+
 ## 14.11
 
 **On DIR.Lib 14.11: labels keep their words, disabled controls can be read, and an emoji has no dark rim.** (Upstream SdlVulkan.Renderer 9.2 to 9.7.
