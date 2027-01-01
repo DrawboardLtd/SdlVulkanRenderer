@@ -13,6 +13,18 @@ a different release in each. 7.5 and earlier are the shared history from before 
 an entry here against upstream's entry for the same number, and do not conclude from a version gap that
 this repo is behind: it tracks DIR.Lib's number, upstream numbers its own way.
 
+## 14.18
+
+**A picture is read back into memory that the caller keeps.** (Upstream SdlVulkan.Renderer 9.10.) Additive, on the same DIR.Lib 14.17.
+
+- **`VulkanContext.ReadbackOffscreenRgba(Span<byte>)`** makes no array. The one that returns an array made two of the picture's size for each picture
+  (70 MB for an A4 page at 300 dpi) and makes one now.
+- An offscreen picture, a thumbnail capture and the inspector's screenshot are copied out of the card's shared memory whole, and turned from BGRA to
+  RGBA 16 bytes at a time. The last two read that memory a byte at a time, on the render thread.
+- **All three buffers lie in memory that the processor reads through its cache**, where the device has such. On a desktop card they did not, and reading
+  was most of the time: with it such a page takes 14 to 19 ms on a GTX 1070, 217 without and 228 before.
+- On an ARM laptop such a page takes 8 ms instead of 20, and the frame that takes over a thumbnail of 1024 x 1024 begins in 1.2 ms instead of 4.2.
+
 ## 14.17
 
 **On DIR.Lib 14.17: a window does not stand still while text with new characters comes in, and Chinese, Japanese and Korean are typed in the
